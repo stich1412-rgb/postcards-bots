@@ -154,7 +154,7 @@ class BonusHubDatabaseMixin:
                 raise
 
     async def bonus_hub_stats(self) -> dict:
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT COUNT(DISTINCT user_id) AS users,
                       COUNT(*) AS generations,
                       SUM(CASE WHEN channel_code='ugolok' THEN 1 ELSE 0 END) AS ugolok,

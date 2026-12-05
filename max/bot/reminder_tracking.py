@@ -94,7 +94,7 @@ class ReminderTrackingMixin:
 
     async def reminder_click_stats(self) -> dict[str, int]:
         started_at = await self.analytics_milestone('reminder_click_tracking')
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT
                 (SELECT COUNT(*) FROM free_result_reminders WHERE sent_at>=?) +
                 (SELECT COALESCE(SUM(tracked_sent),0) FROM free_result_reminders_daily) AS sent,

@@ -34,7 +34,7 @@ ON kras_offer_recipients(delivery_status, user_id);
 
 class KrasDatabaseMixin:
     async def kras_snapshot_candidates(self):
-        return await (await self._db().execute(
+        return await (await self._report_db().execute(
             """SELECT user_id, CASE WHEN subscribed_at IS NOT NULL
                       OR subscription_bonus_claimed=1 THEN 1 ELSE 0 END AS historical_member
                FROM users ORDER BY user_id"""
@@ -220,7 +220,7 @@ class KrasDatabaseMixin:
                 raise
 
     async def kras_stats(self) -> dict[str, int]:
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT COUNT(*) AS total,
                       SUM(CASE WHEN delivery_status='sent' THEN 1 ELSE 0 END) AS sent,
                       SUM(CASE WHEN delivery_status='failed' THEN 1 ELSE 0 END) AS failed,
@@ -236,7 +236,7 @@ class KrasDatabaseMixin:
                FROM kras_offer_recipients"""
         )).fetchone()
         stats = {key: int(row[key] or 0) for key in row.keys()}
-        refreshed = await (await self._db().execute(
+        refreshed = await (await self._report_db().execute(
             "SELECT value FROM kras_offer_meta WHERE key='last_refresh_at'"
         )).fetchone()
         stats['last_refresh_at'] = int(refreshed['value']) if refreshed else 0
