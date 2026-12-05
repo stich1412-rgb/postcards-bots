@@ -5,10 +5,12 @@ from .animation_gift_db import AnimationGiftDatabaseMixin, SCHEMA as ANIMATION_G
 import asyncio
 import hashlib
 import json
+import logging
 import secrets
 import sqlite3
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,94 @@ from .music_channel_bonus import SUBSCRIPTION_REWARD_SCHEMA, SubscriptionRewardD
 from .image_review import SCHEMA as IMAGE_REVIEW_SCHEMA, ImageReviewDatabaseMixin
 from .photo_input import (SCHEMA as PHOTO_INPUT_SCHEMA, PhotoInputDatabaseMixin,
                           record_photo_admission, photo_input, photos_ready, note_photo_input)
+
+
+log = logging.getLogger(__name__)
+
+
+class TimedLock:
+    """asyncio.Lock that measures how long callers wait for it and hold it.
+
+    Every database operation of the bot goes through one lock and one
+    connection. These numbers show whether that lock is a bottleneck: 'wait'
+    is time spent queueing for it, 'hold' is time spent working under it and
+    'busy_percent' is the share of wall time it was held.
+    """
+
+    WINDOW_SECONDS = 60.0
+    LOG_SECONDS = 300.0
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._history: deque[tuple[float, float, float]] = deque(maxlen=200_000)
+        self._waited = 0.0
+        self._acquired_at = 0.0
+        self._last_log = time.monotonic()
+        self.waiting = 0
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    async def acquire(self) -> bool:
+        started = time.monotonic()
+        self.waiting += 1
+        try:
+            await self._lock.acquire()
+        finally:
+            self.waiting -= 1
+        self._acquired_at = time.monotonic()
+        self._waited = self._acquired_at - started
+        return True
+
+    def release(self) -> None:
+        now = time.monotonic()
+        self._history.append((now, self._waited, now - self._acquired_at))
+        self._lock.release()
+        if now - self._last_log >= self.LOG_SECONDS:
+            self._last_log = now
+            try:
+                stats = self.snapshot(self.LOG_SECONDS)
+                log.info(
+                    "Database lock %ss: ops=%s wait_ms p50=%s p95=%s max=%s "
+                    "hold_ms p50=%s p95=%s max=%s busy=%s%% waiting_now=%s",
+                    int(self.LOG_SECONDS), stats["operations"], stats["wait_ms"]["p50"],
+                    stats["wait_ms"]["p95"], stats["wait_ms"]["max"], stats["hold_ms"]["p50"],
+                    stats["hold_ms"]["p95"], stats["hold_ms"]["max"], stats["busy_percent"],
+                    stats["waiting_now"],
+                )
+            except Exception:  # Statistics must never break a database operation.
+                pass
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        self.release()
+
+    def snapshot(self, window: float | None = None) -> dict[str, Any]:
+        window = self.WINDOW_SECONDS if window is None else window
+        now = time.monotonic()
+        while self._history and now - self._history[0][0] > self.LOG_SECONDS:
+            self._history.popleft()
+        recent = [entry for entry in self._history if now - entry[0] <= window]
+
+        def summary(values: list[float]) -> dict[str, float]:
+            if not values:
+                return {"p50": 0, "p95": 0, "max": 0}
+            values = sorted(values)
+            return {
+                "p50": round(values[len(values) // 2] * 1000, 2),
+                "p95": round(values[int((len(values) - 1) * .95)] * 1000, 2),
+                "max": round(values[-1] * 1000, 2),
+            }
+
+        return {
+            "operations": len(recent),
+            "wait_ms": summary([entry[1] for entry in recent]),
+            "hold_ms": summary([entry[2] for entry in recent]),
+            "busy_percent": round(100 * sum(entry[2] for entry in recent) / window, 1),
+            "waiting_now": self.waiting,
+        }
 
 
 PARTNER_COMMISSION_RATES = {1: 100, 3: 80}
@@ -601,7 +691,7 @@ class Database(
     def __init__(self, path: Path):
         self.path = path
         self.conn: aiosqlite.Connection | None = None
-        self._lock = asyncio.Lock()
+        self._lock = TimedLock()
         self.hour_subscription_offer_wakeup = asyncio.Event()
         self.referral_notification_wakeup = asyncio.Event()
         self._pending_webhook_claim: dict[str, Any] | None = None
