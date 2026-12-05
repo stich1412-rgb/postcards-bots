@@ -52,6 +52,13 @@ SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
+CREATE TABLE IF NOT EXISTS generation_jobs (
+    generation_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
     first_name TEXT,
@@ -598,6 +605,8 @@ class Database(
         self.hour_subscription_offer_wakeup = asyncio.Event()
         self.referral_notification_wakeup = asyncio.Event()
         self._pending_webhook_claim: dict[str, Any] | None = None
+        # Image jobs interrupted by a crash that this start may run once more.
+        self._resumable_generation_jobs: list[dict[str, Any]] = []
 
     async def connect(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -873,6 +882,9 @@ class Database(
         from .delivery_receipts import ready_results, receipt_io
         ready = await receipt_io(ready_results, self.path)
         ready_ids = [r['generation_id'] for r in ready if r['kind'] == 'image']
+        # Jobs claimed for one automatic re-run are not refunded here.
+        ready_ids += [str(job['generation_id']) for job in self._resumable_generation_jobs
+                      if job['generation_id'] not in ready_ids]
         ready_filter = (" AND generation_id NOT IN (" + ",".join("?" for _ in ready_ids) + ")"
                         if ready_ids else "")
         db = self._db()
@@ -908,6 +920,95 @@ class Database(
         except BaseException:
             await db.rollback()
             raise
+
+    async def save_generation_job(self, generation_id: str, payload: str) -> None:
+        """Remember the inputs of a running image job until it reaches an outcome."""
+        async with self._lock:
+            await self._db().execute(
+                """INSERT OR IGNORE INTO generation_jobs(generation_id,payload,attempts,created_at)
+                   VALUES (?,?,0,?)""", (generation_id, payload, int(time.time())),
+            )
+            await self._db().commit()
+
+    async def delete_generation_job(self, generation_id: str) -> None:
+        async with self._lock:
+            await self._db().execute(
+                "DELETE FROM generation_jobs WHERE generation_id=?", (generation_id,))
+            await self._db().commit()
+
+    async def claim_resumable_generation_jobs(self, max_age: int = 6 * 3600) -> None:
+        """Pick image jobs that a crash interrupted and that may run once more.
+
+        A job row survives only when the process died while the job was running.
+        It is re-run when the generation is still debited and unresolved, it was
+        not re-run before, it is recent, and nothing shows that a result may
+        already exist: the only marker allowed is the provisional Timeweb
+        'submission in flight' one, whose synchronous response is lost for good.
+        That marker is dropped here, so the provider may be paid twice for such
+        a job; the user is charged once. Every other row is stale and removed,
+        which leaves those generations to the existing refund/review paths.
+        """
+        from .delivery_receipts import (
+            TIMEWEB_IMAGE_SUBMITTING, _read_receipt, _receipt_path, _remove_receipt, receipt_io,
+        )
+        now = int(time.time())
+        resumable: list[dict[str, Any]] = []
+        async with self._lock:
+            db = self._db()
+            rows = await (await db.execute(
+                """SELECT j.generation_id, j.payload, j.attempts, j.created_at, g.status,
+                          (SELECT COUNT(*) FROM generation_delivery_uncertain u
+                            WHERE u.kind='image' AND u.generation_id=j.generation_id) AS markers,
+                          (SELECT COUNT(*) FROM generation_delivery_uncertain u
+                            WHERE u.kind='image' AND u.generation_id=j.generation_id
+                              AND u.reason=? AND u.result_path IS NULL
+                              AND u.output_url IS NULL) AS submit_markers
+                     FROM generation_jobs j
+                     LEFT JOIN generations g ON g.generation_id=j.generation_id
+                    ORDER BY j.created_at""", (TIMEWEB_IMAGE_SUBMITTING,),
+            )).fetchall()
+            for row in rows:
+                generation_id = str(row['generation_id'])
+                eligible = (row['status'] == 'processing' and int(row['attempts']) == 0
+                            and now - int(row['created_at']) <= max_age
+                            and int(row['markers']) == int(row['submit_markers']))
+                receipt_path = _receipt_path(self.path, 'image', generation_id)
+                receipt = None
+                if eligible:
+                    try:
+                        receipt = await receipt_io(_read_receipt, receipt_path, 'image', generation_id)
+                        payload = json.loads(row['payload'])
+                        if not isinstance(payload, dict) or payload.get('generation_id') != generation_id:
+                            raise ValueError('Saved generation job identity mismatch')
+                    except (OSError, ValueError):
+                        eligible = False
+                if eligible and receipt is not None and not (
+                        receipt.get('delivery_status') == 'submitting'
+                        and receipt.get('reason') == TIMEWEB_IMAGE_SUBMITTING
+                        and not receipt.get('result_path') and not receipt.get('output_url')):
+                    eligible = False  # A result or a delivery attempt may exist.
+                if not eligible:
+                    await db.execute(
+                        "DELETE FROM generation_jobs WHERE generation_id=?", (generation_id,))
+                    continue
+                # Count the re-run before anything else: a second crash must not loop.
+                await db.execute(
+                    "UPDATE generation_jobs SET attempts=attempts+1 WHERE generation_id=?",
+                    (generation_id,))
+                await db.execute(
+                    """DELETE FROM generation_delivery_uncertain
+                        WHERE kind='image' AND generation_id=? AND reason=?""",
+                    (generation_id, TIMEWEB_IMAGE_SUBMITTING))
+                await db.commit()
+                if receipt is not None:
+                    await receipt_io(_remove_receipt, receipt_path)
+                resumable.append(payload)
+            await db.commit()
+        self._resumable_generation_jobs = resumable
+
+    def take_resumable_generation_jobs(self) -> list[dict[str, Any]]:
+        jobs, self._resumable_generation_jobs = self._resumable_generation_jobs, []
+        return jobs
 
     async def close(self) -> None:
         report_conn = getattr(self, 'report_conn', None)
@@ -3832,6 +3933,7 @@ class PostgresDatabase(Database):
             await self._backfill_first_purchase_orders()
             await self._initialize_analytics_milestones()
         if recover:
+            await self.claim_resumable_generation_jobs()
             from .delivery_receipts import replay_delivery_receipts
             await replay_delivery_receipts(self, recover_inflight=True)
             from .generation_recovery import replay_generation_recovery

@@ -28,7 +28,7 @@ import secrets
 import tempfile
 import time
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from collections.abc import Awaitable, Callable
 from functools import partial
 from datetime import datetime, timedelta, timezone
@@ -562,6 +562,7 @@ class BotService:
             self._generation_concurrency,
             self._generation_queue.maxsize,
         )
+        await self._resume_interrupted_generation_jobs()
         if self.video is not None:
             self._video_generation_workers = [
                 asyncio.create_task(
@@ -1201,6 +1202,50 @@ class BotService:
             return None
         return position
 
+    async def _remember_generation_job(self, job: GenerationJob) -> None:
+        if not job.generation_id:
+            return
+        try:
+            await self.db.save_generation_job(
+                job.generation_id, json.dumps(asdict(job), ensure_ascii=False))
+        except Exception:
+            # Without saved inputs the job simply cannot be resumed after a crash.
+            log.exception("Could not save image job inputs id=%s", job.generation_id)
+
+    async def _forget_generation_job(self, job: GenerationJob) -> None:
+        if not job.generation_id:
+            return
+        try:
+            await self.db.delete_generation_job(job.generation_id)
+        except Exception:
+            log.exception("Could not remove saved image job id=%s", job.generation_id)
+
+    async def _resume_interrupted_generation_jobs(self) -> None:
+        """Run once more the image jobs that the previous process left unfinished."""
+        for payload in self.db.take_resumable_generation_jobs():
+            generation_id = str(payload.get('generation_id') or '')
+            try:
+                job = GenerationJob(
+                    user_id=int(payload['user_id']), generation_id=generation_id,
+                    photo_url=str(payload['photo_url']), theme=str(payload['theme']),
+                    custom_description=payload.get('custom_description'),
+                    photo_urls=tuple(payload.get('photo_urls') or ()),
+                    variation_index=payload.get('variation_index'),
+                    post_template_code=payload.get('post_template_code'),
+                )
+                queued = self._enqueue_generation(job) is not None
+            except Exception:
+                log.exception("Saved image job is unusable id=%s", generation_id)
+                queued = False
+            if queued:
+                log.info("Resuming image job interrupted by a restart id=%s", generation_id)
+                continue
+            try:
+                await self.db.delete_generation_job(generation_id)
+                await self._refund_failed_image(generation_id, 'Interrupted job could not be resumed')
+            except Exception:
+                log.exception("Could not refund unresumable image job id=%s", generation_id)
+
     async def _generation_worker(self, worker_number: int) -> None:
         while True:
             job = await self._generation_queue.get()
@@ -1216,6 +1261,7 @@ class BotService:
                 if job.theme == '_channel_post_draft':
                     await self._process_channel_post_draft(job)
                 else:
+                    await self._remember_generation_job(job)
                     await self._process_photo(
                         user_id=job.user_id,
                         generation_id=job.generation_id,
@@ -1226,6 +1272,9 @@ class BotService:
                         variation_index=job.variation_index,
                         post_template_code=job.post_template_code,
                     )
+                    # The job reached an outcome, whatever it is; only a job cut
+                    # short by a crash or a forced stop keeps its saved inputs.
+                    await self._forget_generation_job(job)
             except asyncio.CancelledError:
                 if job.generation_id and not (
                     job.generation_id in self._delivered_generation_ids
@@ -1238,6 +1287,7 @@ class BotService:
                 log.exception(
                     "Unhandled error in generation worker %s", worker_number
                 )
+                await self._forget_generation_job(job)
             finally:
                 IMAGE_REQUEST.reset(fallback_scope)
                 self._delivered_generation_ids.discard(job.generation_id)
