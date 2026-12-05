@@ -1,0 +1,34 @@
+{
+  "welcome.png": {
+    "method": "built-in image_gen",
+    "prompt": "Create an original premium horizontal 16:9 welcome banner for Russian MAX AI photoshoot bot. Brand exact Cyrillic text \"Пикси\" large, below \"AI фотосессии\". Editorial photography collage: beautiful adult woman in cream studio fashion portrait, adult man in charcoal blazer portrait, cinematic outdoor woman portrait; refined ivory and dark plum, lavender highlights, subtle sparkle brand mark. Clean magazine typography, polished premium approachable photography studio. No other words, no watermarks. This is the welcome banner, make text readable at mobile size."
+  },
+  "main_menu.png": {
+    "method": "built-in image_gen",
+    "prompt": "Horizontal 16:9 premium banner for Russian AI photoshoot bot Пикси. Text exactly: 'Пикси' and 'Выберите свой образ'. Three editorial portrait panels: adult woman studio ivory, adult man business charcoal, adult woman fashion lavender. Ivory plum lavender, clean premium magazine layout, mobile-readable type. No other text."
+  },
+  "balance.png": {
+    "method": "built-in image_gen",
+    "prompt": "Create a simple horizontal brand banner for an AI photography studio. Exact Russian text 'Пикси' and 'Ваш баланс'. Only objects: vintage camera, stack of blank white photo cards, abstract lavender circles, ivory desk and plum background. Elegant minimal graphic design, large readable type, soft studio lighting. No people, no other text."
+  },
+  "referral.png": {
+    "method": "built-in image_gen",
+    "prompt": "Horizontal 16:9 original premium graphic design banner for photography studio. Exact large Cyrillic text 'Пикси' and 'Приглашайте друзей'. Three elegant overlapping instant photo frames with abstract lavender gradient pictures, little paper gift box and three camera-shaped charms on an ivory tabletop. Plum lavender ivory palette. Sophisticated editorial photography of objects, no people, no other text."
+  },
+  "support.png": {
+    "method": "built-in image_gen",
+    "prompt": "Horizontal 16:9 original premium graphic design banner for photography studio. Exact large Cyrillic text 'Пикси' and 'Мы рядом'. An elegant camera and minimal stylized chat bubbles on ivory tabletop with soft lavender shadows. Warm, helpful feeling. Plum lavender ivory palette. Beautiful studio still-life, no people, no other text."
+  },
+  "pricing.png": {
+    "method": "built-in image_gen",
+    "prompt": "Horizontal 16:9 original premium graphic design banner for photography studio. Exact large Cyrillic text 'Пикси' and 'Больше образов — больше вас'. Elegant camera, studio softbox and overlapping framed abstract lavender and plum gradient prints. Ivory backdrop, polished editorial objects photography. No prices, no numbers, no people, no other words."
+  },
+  "payment_success.png": {
+    "method": "built-in image_gen",
+    "prompt": "Horizontal 16:9 original premium graphic design banner for photography studio. Exact large Cyrillic text 'Пикси' and 'Всё готово для фотосессии'. Elegant camera with ivory ribbon, little lavender stars and tasteful celebratory lights against plum background. Polished studio photography of objects. No people, no extra text."
+  },
+  "avatar.png": {
+    "method": "built-in image_gen",
+    "prompt": "Square avatar logo for Russian AI photoshoot studio Пикси. Single elegant ivory four-point sparkle suggesting a camera aperture, rich dark plum background, soft lavender halo. Minimal brand. Readable at 48px. No text or people."
+  }
+}

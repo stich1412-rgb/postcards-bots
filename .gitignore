@@ -221,3 +221,26 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- postcards-bots ---
+# Secrets: never commit
+.env
+.env.*
+*.key
+*.pem
+secrets/
+.support-crm-secret
+
+# Runtime data and backups
+data/
+backups/
+*.dump
+*.sql.gz
+
+# Leftovers from manual edits on the server
+*.bak
+*.bak-*
+*.before-*
+*.new
+._*
+.DS_Store

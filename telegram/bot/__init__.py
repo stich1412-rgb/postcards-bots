@@ -1,0 +1,2 @@
+"""MAX greeting-card bot."""
+
