@@ -383,6 +383,14 @@ async def _run_webhook(
     try:
         await client.ensure_webhook(registration_url(settings.webhook_public_url), settings.webhook_secret)
         await stop.wait()
+        # Graceful stop. The HTTP server stays up, so new updates are still
+        # stored in the durable inbox and handled after the restart, and
+        # providers can still fetch input images. Inbox workers stop taking
+        # updates, then running image jobs get time to finish.
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        await service.drain_generations()
     finally:
         await runner.cleanup()
         for worker in workers:
