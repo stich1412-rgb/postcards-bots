@@ -168,7 +168,7 @@ class PartnerDatabaseMixin:
             await self._db().commit()
 
     async def partner_payout_stats(self, partner_id: int) -> dict[str, int]:
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT
                    (SELECT COALESCE(SUM(c.commission_kopecks),0)
                       FROM partner_commissions c
@@ -292,7 +292,7 @@ class PartnerDatabaseMixin:
                 raise
 
     async def active_partner_stats(self) -> list[dict]:
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """WITH visits AS (
                    SELECT l.owner_id,COUNT(DISTINCT v.user_id) AS opened,COUNT(*) AS starts
                    FROM partner_visits v JOIN partner_links l ON l.code=v.link_code GROUP BY l.owner_id
@@ -364,7 +364,7 @@ class PartnerDatabaseMixin:
             await self._db().commit()
 
     async def partner_stats(self, owner_id: int, since: int = 0) -> tuple[dict, list[dict]]:
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """WITH visits AS (
                    SELECT link_code,COUNT(DISTINCT user_id) AS opened FROM partner_visits
                    WHERE created_at>=? GROUP BY link_code
@@ -392,7 +392,7 @@ class PartnerDatabaseMixin:
         links = [dict(row) for row in rows]
         total = {key: sum(int(link[key]) for link in links) for key in
                  ('attracted','paid_orders','buyers','revenue_kopecks','earnings_kopecks','raffle_tickets')}
-        total['opened'] = (await (await self._db().execute(
+        total['opened'] = (await (await self._report_db().execute(
             """SELECT COUNT(DISTINCT v.user_id) FROM partner_visits v
                JOIN partner_links l ON l.code=v.link_code WHERE l.owner_id=? AND v.created_at>=?""", (owner_id, since)
         )).fetchone())[0]
@@ -494,7 +494,7 @@ class PartnerDatabaseMixin:
                 raise
 
     async def partner_team_stats(self, recruiter_id: int, since: int = 0) -> dict[str, int]:
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT
                    (SELECT COUNT(DISTINCT v.user_id)
                       FROM partner_recruit_visits v

@@ -32,7 +32,7 @@ ON prompts_offer_recipients(delivery_status, user_id);
 
 class PromptsDatabaseMixin:
     async def prompts_snapshot_candidates(self):
-        return await (await self._db().execute(
+        return await (await self._report_db().execute(
             "SELECT user_id FROM users ORDER BY user_id"
         )).fetchall()
 
@@ -241,7 +241,7 @@ class PromptsDatabaseMixin:
                 raise
 
     async def prompts_stats(self) -> dict[str, int]:
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT COUNT(*) AS total,
                       SUM(CASE WHEN delivery_status='sent' THEN 1 ELSE 0 END) AS sent,
                       SUM(CASE WHEN delivery_status='failed' THEN 1 ELSE 0 END) AS failed,
@@ -255,7 +255,7 @@ class PromptsDatabaseMixin:
                FROM prompts_offer_recipients"""
         )).fetchone()
         stats = {key: int(row[key] or 0) for key in row.keys()}
-        meta_rows = await (await self._db().execute(
+        meta_rows = await (await self._report_db().execute(
             "SELECT key,value FROM prompts_offer_meta"
         )).fetchall()
         meta = {str(item["key"]): int(item["value"]) for item in meta_rows}
