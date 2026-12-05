@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS animation_gift_grant_attempts (
 );
 CREATE INDEX IF NOT EXISTS animation_gift_grants_user ON animation_gift_grants(user_id);
 CREATE INDEX IF NOT EXISTS animation_gift_claims_grant ON animation_gift_grant_attempts(grant_id);
+CREATE INDEX IF NOT EXISTS idx_animation_gift_attempts_uncleaned ON animation_gift_attempts(created_at) WHERE private_assets_cleaned_at IS NULL;
 CREATE TABLE IF NOT EXISTS animation_gift_history (
     video_id TEXT PRIMARY KEY REFERENCES video_generations(video_id),
     user_id INTEGER NOT NULL REFERENCES users(user_id),

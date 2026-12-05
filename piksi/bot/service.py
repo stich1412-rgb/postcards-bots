@@ -1568,6 +1568,16 @@ class BotService:
             deleted = await self.max.delete_message(message_id)
             if not deleted:
                 log.warning("MAX did not delete %s message %s", context, message_id)
+        except MaxAPIError as exc:
+            if exc.status not in (403, 404):
+                log.exception("Failed to delete %s message %s", context, message_id)
+                return
+            # MAX refuses to delete messages that are too old or already gone.
+            # Nothing can be done about it, so this is not an error.
+            log.info(
+                "MAX refused to delete %s message %s: %s %s",
+                context, message_id, exc.status, exc.code,
+            )
         except Exception:
             # The requested next step has already succeeded. Cleanup is optional
             # and must never turn navigation into an error for the user.
