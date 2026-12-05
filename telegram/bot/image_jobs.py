@@ -28,10 +28,19 @@ def atomic_write(path: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+TERMINAL_PHASES = frozenset({'done', 'failed', 'review'})
+# Journals written by another process (operator tooling) are picked up by a
+# periodic full scan; everything this process writes is indexed immediately.
+RESCAN_SECONDS = 300.0
+
+
 class ImageJobs:
     def __init__(self, directory: Path):
         self.directory = directory
         self._last_prune = 0.0
+        # IDs of journals that are not finished yet. None until the first scan.
+        self._open: set[str] | None = None
+        self._last_scan = 0.0
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def path(self, generation_id: str, suffix: str = '.json') -> Path:
@@ -47,6 +56,11 @@ class ImageJobs:
         record = self.get(generation_id) or {'created_at': time.time()}
         record.update(values, generation_id=generation_id, updated_at=time.time())
         atomic_write(self.path(generation_id), json.dumps(record, ensure_ascii=False).encode())
+        if self._open is not None:
+            if record.get('phase') in TERMINAL_PHASES:
+                self._open.discard(generation_id)
+            else:
+                self._open.add(generation_id)
         return record
 
     def create(self, generation_id: str, job: dict) -> None:
@@ -54,8 +68,33 @@ class ImageJobs:
             self.update(generation_id, phase='prepared', job=job)
 
     def pending(self) -> list[dict]:
-        return [record for path in sorted(self.directory.glob('*.json'))
-                if (record := self.get(path.stem))['phase'] not in {'done', 'failed', 'review'}]
+        """Unfinished journals, ordered by generation ID.
+
+        The dispatch loop calls this every few seconds. Finished journals stay
+        on disk for 30 days, so reading every file on each call made the cost
+        grow with history and blocked the event loop. Only unfinished journals
+        are re-read now; the whole directory is scanned on the first call and
+        then every RESCAN_SECONDS.
+        """
+        now = time.monotonic()
+        if self._open is None or now - self._last_scan >= RESCAN_SECONDS:
+            records = []
+            for path in sorted(self.directory.glob('*.json')):
+                record = self.get(path.stem)
+                if record is not None and record['phase'] not in TERMINAL_PHASES:
+                    records.append(record)
+            self._open = {record['generation_id'] for record in records}
+            self._last_scan = now
+            return records
+        records = []
+        for generation_id in sorted(self._open):
+            record = self.get(generation_id)
+            if record is None or record['phase'] in TERMINAL_PHASES:
+                # Finished or removed by another process since the last look.
+                self._open.discard(generation_id)
+                continue
+            records.append(record)
+        return records
 
     def preserve_ids(self) -> tuple[str, ...]:
         return tuple(r['generation_id'] for r in self.pending())
@@ -82,6 +121,6 @@ class ImageJobs:
         cutoff = time.time() - 30 * 86400
         for path in self.directory.glob('*.json'):
             record = self.get(path.stem)
-            if record['phase'] in {'done', 'failed', 'review'} and record['updated_at'] < cutoff:
+            if record['phase'] in TERMINAL_PHASES and record['updated_at'] < cutoff:
                 path.unlink()
                 self.path(path.stem, '.png').unlink(missing_ok=True)

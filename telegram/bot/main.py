@@ -71,6 +71,11 @@ async def _serve_http(
     flood_log_at: dict[int, float] = {}
     admission_guard = WebhookAdmissionGuard()
     await service.db.recover_webhook_inbox()
+    # One token per accepted update wakes one idle worker at once. Workers used
+    # to sleep a full second between inbox checks, which delayed every reply
+    # by up to a second. The timeout below still polls for retries that
+    # become due later.
+    inbox_wakeup: asyncio.Queue[None] = asyncio.Queue(maxsize=64)
 
     async def webhook_worker() -> None:
         while not stop.is_set():
@@ -83,7 +88,10 @@ async def _serve_http(
                 await asyncio.sleep(2)
                 continue
             if item is None:
-                await asyncio.sleep(1)
+                try:
+                    await asyncio.wait_for(inbox_wakeup.get(), timeout=1)
+                except asyncio.TimeoutError:
+                    pass
                 continue
             event_key = str(item["event_key"])
             try:
@@ -209,7 +217,12 @@ async def _serve_http(
                 event_key, user_id, update,
                 max_pending_for_user=20 if guarded_kind(update) else None,
             )
-            if not inserted:
+            if inserted:
+                try:
+                    inbox_wakeup.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass  # Enough wake-ups are queued; workers drain the inbox anyway.
+            else:
                 admission_guard.release(event_key, completed=False)
         except (ValueError, TypeError):
             if reserved and event_key is not None:
