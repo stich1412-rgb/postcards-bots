@@ -18,9 +18,11 @@ from .hour_subscription_offer import HourSubscriptionOffer
 from .queue_wakeup import wait_for_queue_change
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import tempfile
@@ -485,6 +487,8 @@ class BotService:
         self._delivered_generation_ids: set[str] = set()
         self._uncertain_generation_ids: set[str] = set()
         self._accepting_generations = False
+        # Requests whose outcome cannot be recovered if the process stops midway.
+        self._shutdown_critical_sections = 0
         self._video_generation_concurrency = max(
             1, int(getattr(settings, "video_generation_concurrency", 10))
         )
@@ -751,11 +755,12 @@ class BotService:
                     nonlocal started
                     await begin_result_delivery(self.db.path, kind, generation_id)
                     started = True
-                response = await self.max.send_video_url(
-                    entry['user_id'], entry['output_url'], caption, buttons, silent=True,
-                    before_send=before_video_send,
-                    before_upload=lambda video: self._review_video_before_upload(generation_id, video),
-                )
+                with self._shutdown_critical():
+                    response = await self.max.send_video_url(
+                        entry['user_id'], entry['output_url'], caption, buttons, silent=True,
+                        before_send=before_video_send,
+                        before_upload=lambda video: self._review_video_before_upload(generation_id, video),
+                    )
             message_id = self._sent_message_id(response)
             if message_id is None:
                 raise MaxDeliveryUncertainError(200)
@@ -886,6 +891,48 @@ class BotService:
 
     async def _refund_failed_video(self, video_id: str, *, error: str | None = None) -> bool:
         return await refund_failed_generation(self.db, 'video', video_id, error)
+
+    @contextlib.contextmanager
+    def _shutdown_critical(self):
+        """Mark a provider or MAX request that a graceful stop must not cut."""
+        self._shutdown_critical_sections += 1
+        try:
+            yield
+        finally:
+            self._shutdown_critical_sections -= 1
+
+    async def drain_generations(self, timeout: float | None = None) -> None:
+        """Let running image jobs and unrecoverable requests finish before a stop.
+
+        Cancelling an image job while its provider request is in flight leaves
+        a debited generation that is neither delivered nor refunded. Video
+        polling is resumable and is not waited for; only the submission and
+        the delivery of a ready video are. After the timeout the old behaviour
+        applies and whatever is still running is cancelled.
+        """
+        if timeout is None:
+            try:
+                timeout = float(os.getenv('SHUTDOWN_DRAIN_SECONDS', '90'))
+            except ValueError:
+                timeout = 90.0
+        self._accepting_generations = False
+
+        def busy() -> int:
+            return (self._active_generations + self._generation_queue.qsize()
+                    + self._shutdown_critical_sections)
+
+        waiting = busy()
+        if waiting <= 0 or timeout <= 0:
+            return
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        log.info("Shutdown drain started: image_jobs=%s queued=%s critical_requests=%s timeout=%ss",
+                 self._active_generations, self._generation_queue.qsize(),
+                 self._shutdown_critical_sections, int(timeout))
+        while busy() > 0 and loop.time() - started < timeout:
+            await asyncio.sleep(0.2)
+        log.info("Shutdown drain finished: waited=%.1fs still_running=%s",
+                 loop.time() - started, busy())
 
     async def stop(self) -> None:
         if self.payments is not None:
@@ -1486,7 +1533,8 @@ class BotService:
                     if job.is_animation_gift:
                         portrait_url = await self.animation_gift.portrait(job)
                         job = replace(job, photo_url=portrait_url)
-                    provider_task_id = await self._submit_video_once(job)
+                    with self._shutdown_critical():
+                        provider_task_id = await self._submit_video_once(job)
                 try:
                     result = await self.video.wait(provider_task_id)
                 except Exception as exc:
@@ -1516,15 +1564,16 @@ class BotService:
                 nonlocal result_delivery_started
                 await begin_result_delivery(self.db.path, 'video', job.video_id)
                 result_delivery_started = True
-            response = await self.max.send_video_url(
-                job.user_id,
-                result.video_url,
-                f"{heading}\n\n"
-                f"{balance_note}\n\n{credit}",
-                result_keyboard,
-                silent=True, before_send=before_video_send,
-                before_upload=lambda video: self._review_video_before_upload(job.video_id, video),
-            )
+            with self._shutdown_critical():
+                response = await self.max.send_video_url(
+                    job.user_id,
+                    result.video_url,
+                    f"{heading}\n\n"
+                    f"{balance_note}\n\n{credit}",
+                    result_keyboard,
+                    silent=True, before_send=before_video_send,
+                    before_upload=lambda video: self._review_video_before_upload(job.video_id, video),
+                )
             result_message_id = self._sent_message_id(response)
             if result_message_id is None:
                 raise MaxDeliveryUncertainError(200)
