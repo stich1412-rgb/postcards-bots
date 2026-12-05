@@ -331,10 +331,15 @@ class ContentSafetyClient:
             self.vision_model,
             allow_review=self._has_distinct_fallback,
         )
-        if needs_review and self._has_distinct_fallback:
+        decided_by = self.vision_model
+        # The primary model blocks many harmless results, so a block is reviewed
+        # by the fallback model exactly like an ambiguous answer.
+        if (needs_review or decision.blocked) and self._has_distinct_fallback:
             log.info(
-                "Escalating ambiguous restricted-content image to %s",
+                "Reviewing restricted-content image with %s; primary_blocked=%s categories=%s",
                 self.fallback_vision_model,
+                decision.blocked,
+                ",".join(decision.categories) or "none",
             )
             decision, needs_review = await self._classify_restricted_image(
                 encoded,
@@ -342,9 +347,15 @@ class ContentSafetyClient:
                 self.fallback_vision_model,
                 allow_review=False,
             )
+            decided_by = self.fallback_vision_model
+            log.info(
+                "Restricted-content image review completed; blocked=%s categories=%s",
+                decision.blocked,
+                ",".join(decision.categories) or "none",
+            )
         if needs_review:
             raise ContentSafetyError('Final output restriction review remained ambiguous')
-        await audit_event('moderation_decision', categories=decision.categories, model=self.vision_model)
+        await audit_event('moderation_decision', categories=decision.categories, model=decided_by)
         return decision
 
     async def _classify_restricted_image(

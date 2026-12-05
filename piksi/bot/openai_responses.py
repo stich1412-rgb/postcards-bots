@@ -16,6 +16,8 @@ from .safety_audit import audit_event
 
 log = logging.getLogger(__name__)
 REASONING_MODEL = 'gpt-6-luna'
+# Second-opinion model for safety reviews; routed to Timeweb like Luna.
+REVIEW_MODEL = 'gpt-6.1-sol'
 
 
 class OpenAIResponsesError(RuntimeError):
@@ -31,7 +33,7 @@ class OpenAIResponsesClient:
         self.session = session
 
     def _payload(self, payload: dict) -> dict:
-        if payload.get('model') != REASONING_MODEL:
+        if payload.get('model') not in (REASONING_MODEL, REVIEW_MODEL):
             raise OpenAIResponsesError('Unsupported OpenAI reasoning model')
         fmt = (payload.get('text') or {}).get('format') or {}
         if fmt.get('type') != 'json_schema' or fmt.get('strict') is not True:
@@ -66,7 +68,7 @@ class OpenAIResponsesClient:
                     else:
                         raise OpenAIResponsesError('Unsupported reasoning input part')
         return {
-            'model': REASONING_MODEL,
+            'model': payload['model'],
             'instructions': payload.get('instructions', ''),
             'input': inputs,
             'text': payload['text'],
@@ -77,7 +79,9 @@ class OpenAIResponsesClient:
 
     async def request(self, payload: dict) -> dict:
         body = self._payload(payload)
-        endpoint, headers, wire_body, provider = response_route(body, self.api_key)
+        model = body['model']
+        endpoint, headers, wire_body, provider = response_route(
+            body, self.api_key, safety_review=model == REVIEW_MODEL)
         started = time.monotonic()
         try:
             for attempt in range(3):
@@ -133,9 +137,9 @@ class OpenAIResponsesClient:
                 raise OpenAIResponsesError('Invalid OpenAI reasoning JSON') from None
             if not isinstance(decoded, dict):
                 raise OpenAIResponsesError('Invalid OpenAI reasoning object')
-            await audit_event('reasoning_completed', model=REASONING_MODEL)
+            await audit_event('reasoning_completed', model=model)
             log.info('Reasoning completed: provider=%s model=%s duration_ms=%s',
-                     provider, REASONING_MODEL, round((time.monotonic() - started) * 1000))
+                     provider, model, round((time.monotonic() - started) * 1000))
             return result
         except (aiohttp.ClientError, asyncio.TimeoutError):
             raise OpenAIResponsesError('OpenAI reasoning network error') from None
