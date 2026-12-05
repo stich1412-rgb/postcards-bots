@@ -37,7 +37,7 @@ class Kras20261005DatabaseMixin:
         return row is not None
 
     async def kras20261005_candidates(self):
-        return await (await self._db().execute(
+        return await (await self._report_db().execute(
             """SELECT u.user_id, CASE WHEN old.credited_at IS NOT NULL THEN 1 ELSE 0 END
                       AS previously_credited
                FROM users u LEFT JOIN kras_offer_recipients old ON old.user_id=u.user_id
@@ -188,7 +188,7 @@ class Kras20261005DatabaseMixin:
                 raise
 
     async def kras20261005_stats(self) -> dict[str, int]:
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT COUNT(*) total,
                       SUM(CASE WHEN delivery_status='excluded' THEN 1 ELSE 0 END) excluded,
                       SUM(CASE WHEN delivery_status='pending' THEN 1 ELSE 0 END) pending,

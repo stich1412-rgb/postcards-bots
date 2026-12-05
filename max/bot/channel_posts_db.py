@@ -238,7 +238,7 @@ class ChannelPostsDatabaseMixin:
             await self._db().commit()
 
     async def channel_post_report_rows(self) -> list[dict[str, Any]]:
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """WITH visits AS (
                    SELECT post_code,COUNT(*) AS total FROM channel_post_visit_report
                    GROUP BY post_code
