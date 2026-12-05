@@ -103,7 +103,12 @@ class ContentSafetyClient:
         moderation = await moderate_text(self, text[:4000])
         if moderation.blocked:
             return moderation
-        return await self._check_restricted_country_text(text[:4000])
+        try:
+            return await self._check_restricted_country_text(text[:4000])
+        except ContentSafetyRefusal:
+            # The provider's own filter refused to read this text. Tell the user
+            # the description is not allowed instead of "moderation unavailable".
+            return ModerationDecision(blocked=True, categories=('provider_content_refusal',))
 
     async def _check_restricted_country_text(
         self, text: str
