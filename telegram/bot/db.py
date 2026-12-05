@@ -719,8 +719,31 @@ class Database(
         await db.commit()
 
     async def close(self) -> None:
+        report_conn = getattr(self, 'report_conn', None)
+        if report_conn is not None:
+            try:
+                await report_conn.close()
+            except Exception:
+                pass
         if self.conn is not None:
             await self.conn.close()
+
+    def _report_db(self):
+        """Connection for statistics and report queries.
+
+        Heavy read-only reports must not occupy the single connection that
+        serves webhooks and payments. PostgreSQL gets a second, read-only
+        connection with a statement timeout; SQLite and a failed connect fall
+        back to the main one, which is the old behaviour.
+        """
+        report_conn = getattr(self, 'report_conn', None)
+        if report_conn is None:
+            return self._db()
+        if getattr(report_conn, '_reconnect_factory', None) is None:
+            raw = getattr(report_conn, 'connection', None)
+            if getattr(raw, 'closed', False) or getattr(raw, 'broken', False):
+                return self._db()
+        return report_conn
 
     def _db(self) -> aiosqlite.Connection:
         if self.conn is None:
@@ -1197,7 +1220,7 @@ class Database(
 
     async def tariff_conversion_stats(self, cutoff_at: int) -> dict[str, int]:
         """Compare first-purchase conversion for user cohorts around a cutoff."""
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """WITH first_purchases AS (
                    SELECT user_id,MIN(credited_at) AS first_purchase_at
                      FROM payments
@@ -1934,7 +1957,7 @@ class Database(
 
     async def referral_stats(self, user_id: int) -> tuple[int, int]:
         row = await (
-            await self._db().execute(
+            await self._report_db().execute(
                 """SELECT COUNT(*) AS invited,
                           COALESCE(SUM(CASE WHEN awarded_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS awarded
                    FROM referrals WHERE referrer_id=?""",
@@ -2020,7 +2043,7 @@ class Database(
 
     async def campaign_stats(self, limit: int = 20) -> list[dict[str, int | str]]:
         rows = await (
-            await self._db().execute(
+            await self._report_db().execute(
                 """WITH visitors AS (
                        SELECT campaign_code, user_id, MIN(created_at) AS first_visit
                        FROM campaign_visits
@@ -2114,7 +2137,7 @@ class Database(
     async def payment_source_stats(self) -> list[dict[str, int | str]]:
         # First-touch attribution is stored on users and never changes on repeat
         # starts. Joining visits would count the same payment in multiple channels.
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """WITH sources AS (
                    SELECT acquisition_source AS source FROM users
                    UNION SELECT 'campaign:' || code FROM campaigns
@@ -2161,7 +2184,7 @@ class Database(
 
     async def admin_payment_source_stats(self) -> list[dict[str, int | str]]:
         """Return first-touch source totals with all links of a partner combined."""
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """WITH attributed_users AS (
                    SELECT u.user_id,
                           CASE WHEN l.owner_id IS NOT NULL
@@ -2234,7 +2257,7 @@ class Database(
             "to_char(to_timestamp({column}) AT TIME ZONE 'Europe/Moscow', 'YYYY-MM-DD')"
             if self.is_postgres else "date({column}, 'unixepoch', '+3 hours')"
         )
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """WITH new_users AS (
                    SELECT {created_day} AS day,
                           COUNT(*) AS count
@@ -2327,7 +2350,7 @@ class Database(
 
     async def payment_customer_stats(self) -> dict[str, int]:
         """Buyer count and orders after each buyer's first successful purchase."""
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """WITH ranked AS (
                    SELECT user_id, amount_kopecks,
                           ROW_NUMBER() OVER (
@@ -2402,7 +2425,7 @@ class Database(
 
     async def payment_top_customers(self) -> list[dict[str, int]]:
         """Ten buyers with the highest total successful payments, before fees."""
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """SELECT user_id,
                       COUNT(*) AS paid_orders,
                       SUM(generations) AS paid_generations,
@@ -2421,7 +2444,7 @@ class Database(
         ]
 
     async def category_stats(self) -> list[dict[str, int | str]]:
-        rows = await (await self._db().execute(
+        rows = await (await self._report_db().execute(
             """WITH all_generations AS (
                    SELECT theme,user_id,status FROM generations
                    UNION ALL
@@ -2446,7 +2469,7 @@ class Database(
         ]
 
     async def admin_stats(self) -> dict[str, int]:
-        db = self._db()
+        db = self._report_db()
         queries = {
             "users": "SELECT COUNT(*) FROM users",
             "starts": "SELECT COUNT(*) FROM bot_events WHERE event_type='start'",
@@ -2481,7 +2504,7 @@ class Database(
 
     async def balance_totals(self) -> dict[str, int]:
         """Current paid and free generation balances across all users."""
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT
                        COALESCE(SUM(CASE
                            WHEN balance > free_bonus_balance
@@ -2492,7 +2515,7 @@ class Database(
                        COALESCE(SUM(balance), 0) AS total_balance
                  FROM users"""
         )).fetchone()
-        payments = await (await self._db().execute(
+        payments = await (await self._report_db().execute(
             """SELECT COUNT(DISTINCT user_id) AS paying_users,
                       COALESCE(SUM(amount_kopecks), 0) AS revenue_kopecks
                  FROM payments
@@ -2610,7 +2633,7 @@ class Database(
         )).fetchone()
 
     async def vat_replacement_candidates(self, cutoff: int) -> list[Any]:
-        return await (await self._db().execute(
+        return await (await self._report_db().execute(
             """SELECT p.* FROM payments p WHERE p.created_at<? AND p.status='pending'
                AND p.credited_at IS NULL AND p.payment_id IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM payment_vat_replacements r
@@ -2954,7 +2977,7 @@ class Database(
 
     async def new_user_first_purchase_stats(self, since_at: int, until_at: int | None = None) -> dict[str, int]:
         """Count new users and unique credited buyers in a fixed signup cohort."""
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             """SELECT COUNT(*) AS new_users,
                       SUM(CASE WHEN EXISTS (
                           SELECT 1 FROM payments p
@@ -3132,6 +3155,23 @@ class PostgresDatabase(Database):
                 self.dsn, autocommit=True, row_factory=compatible_row, connect_timeout=15)
         connection = await connection_factory()
         self.conn = PgCompatConnection(connection, reconnect_factory=connection_factory)
+
+        async def report_connection_factory():
+            return await psycopg.AsyncConnection.connect(
+                self.dsn, autocommit=True, row_factory=compatible_row, connect_timeout=10,
+                application_name='bot-reports',
+                options='-c statement_timeout=30000 -c default_transaction_read_only=on',
+            )
+
+        self.report_conn = None
+        try:
+            self.report_conn = PgCompatConnection(
+                await report_connection_factory(), reconnect_factory=report_connection_factory)
+        except Exception as exc:
+            # Reports then share the main connection exactly as before.
+            import logging
+            logging.getLogger(__name__).warning(
+                'Report connection unavailable, using the main one: %s', type(exc).__name__)
         manual_backfill_needed = False
         if initialize:
             column = await self.conn.execute(

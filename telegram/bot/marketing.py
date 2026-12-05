@@ -52,7 +52,7 @@ class MarketingPreferencesMixin:
         return row is None
 
     async def marketing_opt_out_stats(self) -> dict[str, int]:
-        row = await (await self._db().execute(
+        row = await (await self._report_db().execute(
             'SELECT COUNT(*) AS clicks, COUNT(DISTINCT user_id) AS users FROM marketing_opt_out_clicks',
         )).fetchone()
         return {'started_at': await self.analytics_milestone('marketing_opt_out'),
