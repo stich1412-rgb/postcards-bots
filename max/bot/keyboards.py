@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from urllib.parse import urlencode
 
-from .texts import THEMES, ACTIVE_THEMES
+from .texts import THEMES, ACTIVE_THEMES, ANIMATE_PHOTO_ENABLED
 
 
 MANAGER_URL = (
@@ -10,6 +10,13 @@ MANAGER_URL = (
     "?clckid=b13cce33"
 )
 SUPPORT_URL = "https://max.ru/se14274224_2_bot"
+
+
+def animate_photo_rows() -> list[list[dict]]:
+    """The "Animate photo" button row; nothing while the section is switched off."""
+    if not ANIMATE_PHOTO_ENABLED:
+        return []
+    return [[{"type": "callback", "text": "🎬 Оживить фото", "payload": "theme:animate_photo"}]]
 
 
 def keyboard(rows: list[list[dict]]) -> list[dict]:
@@ -31,7 +38,7 @@ def main_menu_keyboard(
 ) -> list[dict]:
     rows = [
             [{"type": "callback", "text": "🎨 Создать", "payload": "create_card"}],
-            [{"type": "callback", "text": "🎬 Оживить фото", "payload": "theme:animate_photo"}],
+            *animate_photo_rows(),
             [{"type": "callback", "text": "🛒 Пополнить", "payload": "buy_generations"}],
             [
                 {"type": "callback", "text": "🎁 Пригласить", "payload": "referral"},
@@ -92,7 +99,7 @@ def theme_keyboard() -> list[dict]:
     )
     assert tuple(key for row in layout for key in row) == ("custom",) + tuple(key for key in ACTIVE_THEMES if key not in {"animate_photo", "photosession", "custom"})
     rows = [[theme_button(key) for key in row] for row in layout]
-    rows.append([{"type": "callback", "text": "🎬 Оживить фото", "payload": "theme:animate_photo"}])
+    rows.extend(animate_photo_rows())
     rows.append([{"type": "callback", "text": "↩️ Назад", "payload": "main_menu"}])
     return keyboard(rows)
 

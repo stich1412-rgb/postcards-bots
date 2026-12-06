@@ -8,6 +8,8 @@ from .reference_scene import describe_reference_scene, reference_aspect_ratio
 from .generation_recovery import persist_failure_intent, apply_video_submission, failure_intent_exists, persist_video_submission, refund_failed_generation, replay_generation_recovery, saved_video_submission
 from .delivery_receipts import defer_definitely_unsent_result, begin_result_delivery, begin_image_message, confirm_image_message, reset_rejected_image_message, prepare_separate_image_delivery, persist_ready_result, ready_results, ready_video_review, save_ready_video_review, load_ready_image, load_ready_images, persist_ready_images, receipt_io, clear_completed_delivery_receipt, clear_rejected_ready_result, defer_ready_result, clear_result_delivery_intent, delivery_receipt_exists, finalize_delivery_receipt, persist_delivery_receipt, persist_uncertain_delivery_receipt, replay_delivery_receipts
 from .keyboards import video_result_keyboard
+from .keyboards import animate_photo_rows
+from .texts import ANIMATE_PHOTO_ENABLED
 
 import asyncio
 import hashlib
@@ -2584,7 +2586,7 @@ class BotService:
                 user_id,
                 token,
                 welcome,
-                (keyboard([[{"type": "callback", "text": "🎨 Создать", "payload": "create_card"}], [{"type": "callback", "text": "🎬 Оживить фото", "payload": "theme:animate_photo"}]]) if new_user else main_menu_keyboard(can_create_post=self._can_create_channel_post(user_id))),
+                (keyboard([[{"type": "callback", "text": "🎨 Создать", "payload": "create_card"}], *animate_photo_rows()]) if new_user else main_menu_keyboard(can_create_post=self._can_create_channel_post(user_id))),
             )
             if message_id := self._sent_message_id(response):
                 await self._remember_menu_id(user_id, message_id)
@@ -2600,7 +2602,7 @@ class BotService:
             response = await self.max.send_message(
                 user_id,
                 welcome,
-                (keyboard([[{"type": "callback", "text": "🎨 Создать", "payload": "create_card"}], [{"type": "callback", "text": "🎬 Оживить фото", "payload": "theme:animate_photo"}]]) if new_user else main_menu_keyboard(can_create_post=self._can_create_channel_post(user_id))),
+                (keyboard([[{"type": "callback", "text": "🎨 Создать", "payload": "create_card"}], *animate_photo_rows()]) if new_user else main_menu_keyboard(can_create_post=self._can_create_channel_post(user_id))),
                 disable_link_preview=True,
             )
             if message_id := self._sent_message_id(response):
@@ -3034,6 +3036,9 @@ class BotService:
             await self._show_themes(user_id)
 
     async def _request_video_description(self, user_id: int, photo_url: str) -> None:
+        if not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         user = await self.db.get_user(user_id)
         if (
             user is None
@@ -3080,6 +3085,9 @@ class BotService:
         )
 
     async def _start_video_generation(self, user_id: int, prompt: str) -> None:
+        if not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         if self.video is None:
             await self.max.send_message(
                 user_id,
@@ -3154,6 +3162,9 @@ class BotService:
         return prefix + PHOTOSESSION_DESCRIPTION
 
     async def _select_theme(self, user_id: int, theme: str) -> None:
+        if theme == 'animate_photo' and not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         if theme == 'photosession':
             theme = 'custom'
         if theme not in ACTIVE_THEMES:
@@ -3864,6 +3875,15 @@ class BotService:
         if photo_count not in (1, 2, 3, 4):
             raise ValueError('Joint photo supports up to 4 photos')
         return (photo_count + 1) // 2
+
+    async def _send_animate_photo_unavailable(self, user_id: int) -> None:
+        """Old buttons and unfinished dialogs end here while the section is off."""
+        await self.db.set_state(user_id, None)
+        await self.max.send_message(
+            user_id,
+            '🎬 **Оживление фото временно недоступно.**\n\nВыберите другой раздел 👇',
+            main_menu_keyboard(can_create_post=self._can_create_channel_post(user_id)),
+        )
 
     async def _send_animate_photo_paid_required(self, user_id: int, user: Any | None = None) -> None:
         if user is None:
@@ -5897,6 +5917,9 @@ class BotService:
             raise
 
     async def _begin_fixed_video(self, user_id: int) -> None:
+        if not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         gift_available = await self.db.animation_gift_available(user_id)
         if not gift_available:
             user = await self.db.get_user(user_id)
