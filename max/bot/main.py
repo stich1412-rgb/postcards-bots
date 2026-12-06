@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .animation_gift_db import ANIMATION_GIFT_ENABLED
 from .media_download import configure_download_session, configure_limit_file, stats as media_download_stats
 
 import asyncio
@@ -242,7 +243,7 @@ async def _run_webhook(
             "video_duration": 6,
             "video_resolution": "480p",
             "video_generation_cost": 1,
-        "first_animation_gift": {"enabled": True, "per_user": 1, "additional_gifts": "campaign_entitlements", "balance_debit": 0,
+        "first_animation_gift": {"enabled": ANIMATION_GIFT_ENABLED, "per_user": 1, "additional_gifts": "campaign_entitlements", "balance_debit": 0,
                                  "image_model": "gpt-image-2.5-sunburst-official", "image_quality": "low",
                                  "image_size": "1024x1536", "video_model": "muse-video"},
             "gift_video_fallback": {"enabled": service.animation_gift.video_fallback is not None,

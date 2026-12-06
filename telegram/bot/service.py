@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from .openai_image_fallback import IMAGE_REQUEST, ImageRequest, ImageFallbackUncertain
+from .animation_gift_db import ANIMATION_GIFT_ENABLED
 from .animation_gift import AnimationGiftPipeline, GIFT_MENU_TEXT, GiftRetryLater, GiftSubmissionUncertain, GiftGenerationFailed
 from .reference_scene import describe_reference_scene, reference_aspect_ratio
 from .generation_recovery import persist_failure_intent, apply_video_submission, failure_intent_exists, persist_video_submission, refund_failed_generation, replay_generation_recovery, saved_video_submission
@@ -1106,7 +1107,8 @@ class BotService:
                 if job.is_animation_gift:
                     await self.max.send_message(job.user_id,
                         'Не удалось подготовить подарочное оживление. Баланс не изменился. '
-                        'Подарок остаётся доступен — попробуйте другое фото или повторите позже.',
+                        + ('Подарок остаётся доступен — попробуйте другое фото или повторите позже.'
+                           if ANIMATION_GIFT_ENABLED else ''),
                         main_menu_keyboard())
                     return
                 uncertain = isinstance(exc, UncertainVideoSubmissionError)
@@ -3044,7 +3046,7 @@ class BotService:
         except (ValueError, TypeError, KeyError, json.JSONDecodeError):
             await self._show_themes(user_id)
             return
-        if options.get('animation_gift') or await self.db.animation_gift_available(user_id):
+        if await self.db.animation_gift_available(user_id):
             video_id = await self.db.reserve_animation_gift(user_id,photo_url)
             if video_id is None:
                 await self.max.send_message(user_id,'Подарок уже готовится или был получен. Откройте «Оживить фото», чтобы продолжить.',return_to_main_menu_keyboard())
@@ -3052,6 +3054,10 @@ class BotService:
             await self._dispatch_video_jobs()
             position = await self.db.video_queue_position(video_id) or 1
             await self._send_video_queued_menu(user_id,position)
+            return
+        payer = await self.db.get_user(user_id)
+        if payer is None or self._group_available_balance(payer) < 1:
+            await self._send_animate_photo_paid_required(user_id, payer)
             return
         options['photo_url'] = photo_url
         await self.db.set_state(
@@ -3117,6 +3123,11 @@ class BotService:
         )
         if video_id is None:
             refreshed = await self.db.get_user(user_id)
+            if (refreshed is not None and refreshed['state'] == 'awaiting_video_description'
+                    and int(refreshed['balance']) >= cost
+                    and self._group_available_balance(refreshed) < cost):
+                await self._send_animate_photo_paid_required(user_id, refreshed)
+                return
             if refreshed is not None and refreshed['state'] == 'awaiting_video_description':
                 await self.max.send_message(
                     user_id,
@@ -3846,6 +3857,19 @@ class BotService:
         if photo_count not in (1, 2, 3, 4):
             raise ValueError('Joint photo supports up to 4 photos')
         return (photo_count + 1) // 2
+
+    async def _send_animate_photo_paid_required(self, user_id: int, user: Any | None = None) -> None:
+        if user is None:
+            user = await self.db.get_user(user_id)
+        available = self._group_available_balance(user) if user is not None else 0
+        await self._send_creation_message(
+            user_id,
+            '**🎬 Для оживления фото нужны купленные или вручную начисленные генерации.**\n\n'
+            'Стоимость: **1 генерация**.\n'
+            f'Ваш доступный остаток: **{available}**. '
+            'Стартовые, реферальные и другие обычные бонусы в этой категории не используются.',
+            no_balance_keyboard(),
+        )
 
     async def _send_group_photo_paid_required(
         self, user_id: int, required: int, user: Any | None = None,
@@ -5672,7 +5696,9 @@ class BotService:
         try:
             await self.max.send_message(
                 user_id,
-                'Готовое видео не прошло проверку. Подарок остаётся доступен.'
+                ('Готовое видео не прошло проверку. Подарок остаётся доступен.'
+                 if ANIMATION_GIFT_ENABLED else
+                 'Готовое видео не прошло проверку. Баланс не изменился.')
                 if gift else
                 'Готовое видео не прошло проверку. Списанные генерации возвращены на баланс.',
                 main_menu_keyboard(),
@@ -5865,6 +5891,11 @@ class BotService:
 
     async def _begin_fixed_video(self, user_id: int) -> None:
         gift_available = await self.db.animation_gift_available(user_id)
+        if not gift_available:
+            user = await self.db.get_user(user_id)
+            if user is None or self._group_available_balance(user) < 1:
+                await self._send_animate_photo_paid_required(user_id, user)
+                return
         await self.db.set_state(
             user_id, 'awaiting_video_photo', 'animate_photo',
             json.dumps({'duration': VIDEO_DURATION, 'resolution': VIDEO_RESOLUTION, 'audio': False, 'animation_gift': gift_available},
