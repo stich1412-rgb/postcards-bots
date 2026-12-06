@@ -2165,8 +2165,8 @@ class Database(
         prompt: str = "",
         resolution: str = "480p",
     ) -> str | None:
-        if (duration, resolution, cost) != (6, "480p", 1):
-            raise ValueError("New video reservation requires 6 seconds, 480p, cost 1")
+        if (duration, resolution, cost) != (6, "720p", 2):
+            raise ValueError("New video reservation requires 6 seconds, 720p, cost 2")
         video_id = uuid.uuid4().hex
         now = int(time.time())
         async with self._lock:

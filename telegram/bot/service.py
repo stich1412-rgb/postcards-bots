@@ -194,8 +194,10 @@ def requires_military_output_review(theme: str, description: str | None) -> bool
 
 
 VIDEO_DURATION = 6
-VIDEO_RESOLUTION = "480p"
-VIDEO_GENERATION_COST = 1
+VIDEO_RESOLUTION = "720p"
+VIDEO_GENERATION_COST = 2
+# Jobs reserved under the previous tariff are still processed and refunded as booked.
+PREVIOUS_VIDEO_TARIFFS = frozenset({(6, "480p", 1)})
 # Historical reservations retain their original debits/refunds and accepted tasks.
 LEGACY_VIDEO_COSTS = {(6, "480p"): 4, (10, "480p"): 8,
                       (6, "720p"): 6, (10, "720p"): 12}
@@ -225,7 +227,7 @@ MODERATION_UNAVAILABLE_MESSAGE = (
 
 def video_cost(duration: int, resolution: str) -> int:
     if (duration, resolution) != (VIDEO_DURATION, VIDEO_RESOLUTION):
-        raise ValueError("New videos must be 6 seconds at 480p")
+        raise ValueError("New videos must be 6 seconds at 720p")
     return VIDEO_GENERATION_COST
 
 
@@ -234,6 +236,7 @@ def video_quality_text(duration: int) -> str:
 def valid_reserved_video_cost(duration: int, resolution: str, cost: int) -> bool:
     return (
         (duration, resolution, cost) == (VIDEO_DURATION, VIDEO_RESOLUTION, VIDEO_GENERATION_COST)
+        or (duration, resolution, cost) in PREVIOUS_VIDEO_TARIFFS
         or LEGACY_VIDEO_COSTS.get((duration, resolution)) == cost
     )
 
@@ -297,7 +300,11 @@ REFERRAL_BONUS_HELP_TEXT = (
     "им результата бонус начислится автоматически. Если друг уже раньше "
     "открывал бота, бонус за него не начисляется."
 )
-ANIMATE_PHOTO_MENU_TEXT = "🎬 Оживление фото\n\n📸 Отправьте одну фотографию:"
+ANIMATE_PHOTO_MENU_TEXT = (
+    "🎬 Оживление фото\n\n"
+    f"Стоимость — {VIDEO_GENERATION_COST} генерации.\n\n"
+    "📸 Отправьте одну фотографию:"
+)
 ADMIN_COMMANDS_TEXT = """**🛠 Команды администратора**
 
 **Основные команды**
@@ -3056,7 +3063,7 @@ class BotService:
             await self._send_video_queued_menu(user_id,position)
             return
         payer = await self.db.get_user(user_id)
-        if payer is None or self._group_available_balance(payer) < 1:
+        if payer is None or self._group_available_balance(payer) < VIDEO_GENERATION_COST:
             await self._send_animate_photo_paid_required(user_id, payer)
             return
         options['photo_url'] = photo_url
@@ -3131,7 +3138,7 @@ class BotService:
             if refreshed is not None and refreshed['state'] == 'awaiting_video_description':
                 await self.max.send_message(
                     user_id,
-                    f"Для оживления нужна **{cost} генерация**.\n"
+                    f"Для оживления нужно **{cost} {self._generation_balance_word(cost)}**.\n"
                     f"Ваш баланс: **{int(refreshed['balance'])}**.",
                     no_balance_keyboard(),
                 )
@@ -3865,7 +3872,7 @@ class BotService:
         await self._send_creation_message(
             user_id,
             '**🎬 Для оживления фото нужны купленные или вручную начисленные генерации.**\n\n'
-            'Стоимость: **1 генерация**.\n'
+            f'Стоимость: **{VIDEO_GENERATION_COST} {self._generation_balance_word(VIDEO_GENERATION_COST)}**.\n'
             f'Ваш доступный остаток: **{available}**. '
             'Стартовые, реферальные и другие обычные бонусы в этой категории не используются.',
             no_balance_keyboard(),
@@ -5893,7 +5900,7 @@ class BotService:
         gift_available = await self.db.animation_gift_available(user_id)
         if not gift_available:
             user = await self.db.get_user(user_id)
-            if user is None or self._group_available_balance(user) < 1:
+            if user is None or self._group_available_balance(user) < VIDEO_GENERATION_COST:
                 await self._send_animate_photo_paid_required(user_id, user)
                 return
         await self.db.set_state(
