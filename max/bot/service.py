@@ -471,7 +471,7 @@ class BotService:
             VideoOutputReviewer(content_safety_client.api_key, content_safety_client.session)
             if content_safety_client is not None else None
         )
-        self.animation_gift = AnimationGiftPipeline(db,image_client,video_client,max_client,content_safety_client)
+        self.animation_gift = AnimationGiftPipeline(db,image_client,getattr(video_client,'legacy',None) or video_client,max_client,content_safety_client)
         self.examples = ThemeExamples(db, max_client)
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._partner_creative_tasks: dict[int, asyncio.Task[Any]] = {}

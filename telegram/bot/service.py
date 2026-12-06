@@ -423,7 +423,7 @@ class BotService:
             VideoOutputReviewer(content_safety_client.api_key, content_safety_client.session)
             if content_safety_client is not None and getattr(content_safety_client, "api_key", None) and getattr(content_safety_client, "session", None) is not None else None
         )
-        self.animation_gift = AnimationGiftPipeline(db,image_client,video_client,max_client,content_safety_client) if hasattr(db, "path") else None
+        self.animation_gift = AnimationGiftPipeline(db,image_client,getattr(video_client,'legacy',None) or video_client,max_client,content_safety_client) if hasattr(db, "path") else None
         self._ready_result_owners = set()
         self._delivered_generation_ids = set()
         self._uncertain_generation_ids = set()
