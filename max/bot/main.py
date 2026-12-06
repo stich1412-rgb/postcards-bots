@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .service import VIDEO_GENERATION_COST, VIDEO_RESOLUTION
 from .animation_gift_db import ANIMATION_GIFT_ENABLED
 from .media_download import configure_download_session, configure_limit_file, stats as media_download_stats
 
@@ -243,8 +244,8 @@ async def _run_webhook(
             "video_model": getattr(service.video, "model", settings.reapi_video_model),
             "video_provider": "plusvibe" if isinstance(service.video, PlusVibeVideoClient) else "reapi",
             "video_duration": 6,
-            "video_resolution": "480p",
-            "video_generation_cost": 1,
+            "video_resolution": VIDEO_RESOLUTION,
+            "video_generation_cost": VIDEO_GENERATION_COST,
         "first_animation_gift": {"enabled": ANIMATION_GIFT_ENABLED, "per_user": 1, "additional_gifts": "campaign_entitlements", "balance_debit": 0,
                                  "image_model": "gpt-image-2.5-sunburst-official", "image_quality": "low",
                                  "image_size": "1024x1536", "video_model": "muse-video"},
