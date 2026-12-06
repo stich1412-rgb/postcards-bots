@@ -95,8 +95,8 @@ class OpenAIImageFallback:
         text=str(error)
         if re.fullmatch(r'reAPI POST HTTP (?:401|402|404)', text):
             return 'technical'
-        # Only confirmed provider refusals need an independent source decision.
-        if re.search(r'(?:code[= ]|code: ?)(80006|80007)\b',text):return 'content_refusal'
+        # A provider's content refusal is final: no reserve, the user is refunded.
+        if re.search(r'(?:code[= ]|code: ?)(80006|80007)\b',text):return None
         if re.search(r'(?:code[= ]|code: ?)(80001|80002|80003|80004|80005|80009)\b',text):return 'technical'
         if (re.search(r'reAPI (?:POST|GET) HTTP (?:408|429|5\d\d)\b',text)
             or any(s in text for s in ('transport or response error','image task timed out',

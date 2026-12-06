@@ -2777,7 +2777,7 @@ class BotService:
                         'image/webp' if result.startswith(b'RIFF') else 'image/jpeg')
         with audit_stage('output_photo'):
             try:
-                decision = await self.content_safety.check_custom_restrictions_image(result, content_type)
+                decision = await self.content_safety.check_generated_image(result, content_type)
             except ContentSafetyError:
                 await audit_event('moderation_error', error_code='unavailable')
                 raise
