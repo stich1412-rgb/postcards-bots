@@ -1,7 +1,7 @@
 """Photo animation through PlusVibeAPI (grok-imagine-video:pixel).
 
 The client keeps the interface of ReAPIVideoClient, so the service does not
-care which provider animates the photo. Task ids are stored with a ``pv:``
+care which provider animates the photo. Task ids are stored with a ``pv-``
 prefix; an id without it belongs to a reAPI job and is polled there.
 
 reAPI stays as the reserve. When PlusVibe does not accept a job, or accepts it
@@ -13,6 +13,7 @@ import asyncio
 import logging
 import os
 import random
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,9 @@ from .reapi_video import ReAPIError, ReAPIVideoClient, ReAPIVideoResult
 
 log = logging.getLogger(__name__)
 
-TASK_PREFIX = "pv:"
+# The stored id must satisfy the journal's [A-Za-z0-9_-]{1,160} rule.
+TASK_PREFIX = "pv-"
+_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,150}\Z")
 REMEMBERED_REQUESTS = 2000
 FAILED_STATUSES = frozenset({"fail", "failed", "error", "canceled", "cancelled"})
 
@@ -179,7 +182,8 @@ class PlusVibeVideoClient:
             "POST", "/api/media/generate", json=request, retry_network=False,
         )
         job_id = payload.get("jobId")
-        if payload.get("ok") is False or not isinstance(job_id, str) or not job_id:
+        if (payload.get("ok") is False or not isinstance(job_id, str)
+                or not _JOB_ID.fullmatch(job_id)):
             raise PlusVibeError(
                 200,
                 str(payload.get("errorCode") or payload.get("error") or "invalid_response"),
