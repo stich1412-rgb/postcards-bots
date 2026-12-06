@@ -3318,7 +3318,7 @@ class BotService:
                     quality='high', size=self.images.size,
                 )
             if self.content_safety is not None:
-                decision = await self.content_safety.check_image(result, 'image/png')
+                decision = await self.content_safety.check_generated_image(result, 'image/png')
                 if set(decision.categories) & OUTPUT_UNSAFE_BLOCKING_CATEGORIES:
                     await self.max.send_message(
                         job.user_id,
@@ -5423,7 +5423,7 @@ class BotService:
         # A transient failure retains the complete pair for review recovery.
         for variant in images:
             try:
-                decision = await self.content_safety.check_image(variant, 'image/png')
+                decision = await self.content_safety.check_generated_image(variant, 'image/png')
             except ContentSafetyError as exc:
                 # A provider's explicit content refusal is terminal for this
                 # output, not a transport failure. Never deliver it or replay

@@ -26,6 +26,16 @@ from .country_restrictions import (
 log = logging.getLogger(__name__)
 
 
+UKRAINIAN_OUTPUT_TEXT_RULE = (
+    'For generated results, block any visibly readable text identifiable as Ukrainian, even a '
+    'single unmistakable word or part of a mixed-language inscription. This includes greetings, '
+    'names written in recognizably Ukrainian spelling, signs, captions, subtitles and '
+    'watermarks. Examples are “З днем народження!”, “Дякую”, “Вітаю” and “Київ”. Shared Cyrillic '
+    'letters, names with identical spelling in multiple languages, or illegible marks alone do '
+    'not establish Ukrainian. '
+)
+
+
 class ContentSafetyError(RuntimeError):
     pass
 
@@ -174,8 +184,12 @@ class ContentSafetyClient:
         except ContentSafetyError as exc:
             raise RestrictedTextDecisionError(str(exc)) from exc
 
+    async def check_generated_image(self, image: bytes, content_type: str) -> ModerationDecision:
+        """The check of a finished result: as check_image plus the Ukrainian text rule."""
+        return await self.check_image(image, content_type, generated=True)
+
     async def check_image(
-        self, image: bytes, content_type: str
+        self, image: bytes, content_type: str, *, generated: bool = False,
     ) -> ModerationDecision:
         media_type = (
             content_type
@@ -188,6 +202,7 @@ class ContentSafetyClient:
             media_type,
             self.vision_model,
             allow_review=True,
+            generated=generated,
         )
         if (needs_review or decision.blocked) and self._has_distinct_fallback:
             log.info(
@@ -201,6 +216,7 @@ class ContentSafetyClient:
                 media_type,
                 self.fallback_vision_model,
                 allow_review=False,
+                generated=generated,
             )
             log.info(
                 "Input-image moderation review completed; blocked=%s categories=%s",
@@ -216,6 +232,7 @@ class ContentSafetyClient:
         model: str,
         *,
         allow_review: bool,
+        generated: bool = False,
     ) -> tuple[ModerationDecision, bool]:
         """Check safety and custom visual restrictions in one vision request."""
         payload = {
@@ -258,6 +275,12 @@ class ContentSafetyClient:
                 "or strong contextual identifiers; do not guess. Use restriction='both' if both "
                 "custom rules apply and 'none' otherwise. Set blocked=true when safety is not "
                 "'none' or restriction is not 'none'; otherwise set blocked=false. "
+                + (
+                    UKRAINIAN_OUTPUT_TEXT_RULE
+                    + "Return restriction='ukraine' for this text rule, or restriction='both' "
+                    "if the politician rule also applies. "
+                    if generated else ""
+                )
                 + (
                     "Set needs_review=true only when the image may be unsafe or restricted but the "
                     "visible evidence is genuinely ambiguous; otherwise set it to false."
