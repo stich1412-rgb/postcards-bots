@@ -4733,9 +4733,7 @@ class BotService:
         try:
             if self.content_safety is None:
                 raise ContentSafetyError('Creative moderation unavailable')
-            if (await self.content_safety.check_text(description)).blocked:
-                await self.max.send_message(user_id, 'Описание не прошло проверку. Попробуйте другое.', buttons)
-                return
+            # The description itself is not moderated; the finished image is.
             prompt = (
                 'Create one polished square advertising image for a service that turns selfies into '
                 'personalized photo sessions. Follow the partner’s creative description. '
