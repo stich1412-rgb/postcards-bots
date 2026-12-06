@@ -1,11 +1,13 @@
 """Photo animation through PlusVibeAPI (grok-imagine-video:pixel).
 
 The client keeps the interface of ReAPIVideoClient, so the service does not
-care which provider animates the photo. Task ids are stored with a ``pv:``
+care which provider animates the photo. Task ids are stored with a ``pv-``
 prefix; an id without it belongs to a reAPI job and is polled there.
 
-reAPI stays as the reserve. When PlusVibe does not accept a job, or accepts it
-and then reports a failure, the same request is sent to reAPI once.
+reAPI stays as the reserve for the case when PlusVibe does not accept a job
+(network, server error, key or balance). A job that PlusVibe accepted and then
+failed is not repeated: the failure may be a content refusal, and a content
+refusal is final - the user is refunded.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import asyncio
 import logging
 import os
 import random
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -24,8 +27,9 @@ from .reapi_video import ReAPIError, ReAPIVideoClient, ReAPIVideoResult
 
 log = logging.getLogger(__name__)
 
-TASK_PREFIX = "pv:"
-REMEMBERED_REQUESTS = 2000
+# The stored id must satisfy the journal's [A-Za-z0-9_-]{1,160} rule.
+TASK_PREFIX = "pv-"
+_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,150}\Z")
 FAILED_STATUSES = frozenset({"fail", "failed", "error", "canceled", "cancelled"})
 
 
@@ -66,10 +70,6 @@ class PlusVibeVideoClient:
         self.max_retries = max(0, max_retries)
         self.poll_seconds = max(2.0, poll_seconds)
         self.max_wait_seconds = max(60, max_wait_seconds)
-        # Requests of accepted jobs, kept in memory so that a job PlusVibe fails
-        # can be repeated through the reserve. Lost on restart by design: a job
-        # recovered after a restart is simply reported as failed and refunded.
-        self._requests: dict[str, dict[str, Any]] = {}
 
     @classmethod
     def configured(
@@ -150,9 +150,6 @@ class PlusVibeVideoClient:
                 exc.status, exc.code,
             )
             return await self.legacy.submit(image_url, **arguments)
-        self._requests[job_id] = {"image_url": image_url, **arguments}
-        while len(self._requests) > REMEMBERED_REQUESTS:
-            self._requests.pop(next(iter(self._requests)))
         return TASK_PREFIX + job_id
 
     async def _submit(
@@ -179,7 +176,8 @@ class PlusVibeVideoClient:
             "POST", "/api/media/generate", json=request, retry_network=False,
         )
         job_id = payload.get("jobId")
-        if payload.get("ok") is False or not isinstance(job_id, str) or not job_id:
+        if (payload.get("ok") is False or not isinstance(job_id, str)
+                or not _JOB_ID.fullmatch(job_id)):
             raise PlusVibeError(
                 200,
                 str(payload.get("errorCode") or payload.get("error") or "invalid_response"),
@@ -208,7 +206,6 @@ class PlusVibeVideoClient:
                     "PlusVibe video completed job=%s model=%s price_rub=%s",
                     job_id, payload.get("effectiveModel") or self.model, payload.get("priceRub"),
                 )
-                self._requests.pop(job_id, None)
                 return ReAPIVideoResult(task_id=task_id, video_url=url, credits=None)
             if status in FAILED_STATUSES:
                 code = str(
@@ -218,15 +215,6 @@ class PlusVibeVideoClient:
                     payload.get("failReasonMessage") or payload.get("failMsg")
                     or "Video generation failed"
                 )[:300]
-                remembered = self._requests.pop(job_id, None)
-                if self.legacy is not None and remembered is not None:
-                    log.warning(
-                        "PlusVibe job %s failed (%s); repeating through the reAPI reserve",
-                        job_id, code,
-                    )
-                    image_url = remembered.pop("image_url")
-                    reserve_id = await self.legacy.submit(image_url, **remembered)
-                    return await self.legacy.wait(reserve_id)
                 raise PlusVibeError(200, code, message)
             if time.monotonic() >= deadline:
                 raise PlusVibeError(504, "poll_timeout", "Video generation exceeded one hour")
