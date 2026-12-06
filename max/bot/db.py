@@ -2186,11 +2186,15 @@ class Database(
                 ):
                     await db.rollback()
                     return None
-                used_free_bonus = min(cost, int(user['free_bonus_balance']))
-                ordinary_free = max(
-                    0, int(user['free_bonus_balance']) - int(user['manual_bonus_balance'])
-                )
-                used_manual_bonus = max(0, used_free_bonus - ordinary_free)
+                # Photo animation is paid for with purchased generations first and
+                # manually granted ones second. Ordinary bonuses (start,
+                # subscription, referral) are never spent here.
+                paid = max(0, int(user['balance']) - int(user['free_bonus_balance']))
+                used_manual_bonus = max(0, cost - paid)
+                used_free_bonus = used_manual_bonus
+                if int(user['manual_bonus_balance']) < used_manual_bonus:
+                    await db.rollback()
+                    return None
                 await db.execute(
                     """UPDATE users
                           SET balance=balance-?,

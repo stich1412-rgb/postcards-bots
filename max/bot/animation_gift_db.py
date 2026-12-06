@@ -1,6 +1,11 @@
 """Complimentary animation entitlements, independent of every spendable balance."""
+import os
 import time
 import uuid
+
+# The complimentary animation is retired. Gifts that were already reserved are
+# still completed; no new gift is offered or reserved unless this is set to 1.
+ANIMATION_GIFT_ENABLED = os.getenv('ANIMATION_GIFT_ENABLED', '0') == '1'
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS animation_gifts (
@@ -77,10 +82,14 @@ class AnimationGiftDatabaseMixin:
         return grant['grant_id'] if grant else None
 
     async def animation_gift_available(self, user_id):
+        if not ANIMATION_GIFT_ENABLED:
+            return False
         async with self._lock:
             return await self._animation_gift_choice(self._db(),user_id) is not None
 
     async def animation_gift_is_additional(self, user_id):
+        if not ANIMATION_GIFT_ENABLED:
+            return False
         async with self._lock:
             choice=await self._animation_gift_choice(self._db(),user_id)
             return choice is not None and choice!='original'
@@ -93,6 +102,8 @@ class AnimationGiftDatabaseMixin:
 
     async def reserve_animation_gift(self, user_id, photo_url):
         """The nominal free unit is sponsored; never debit or grant spendable balance."""
+        if not ANIMATION_GIFT_ENABLED:
+            return None
         video_id=uuid.uuid4().hex;now=int(time.time())
         async with self._lock:
             db=self._db()
