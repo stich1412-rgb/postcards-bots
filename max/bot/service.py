@@ -49,6 +49,8 @@ from .country_restrictions import (
     restriction_message,
 )
 from .keyboards import image_result_keyboard, video_result_keyboard
+from .keyboards import animate_photo_rows
+from .texts import ANIMATE_PHOTO_ENABLED
 from .db import Database
 from .generation_recovery import (
     persist_failure_intent,
@@ -3234,7 +3236,7 @@ class BotService:
         buttons = (
             keyboard([
                 [{"type": "callback", "text": "🎨 Создать", "payload": "create_card"}],
-                [{"type": "callback", "text": "🎬 Оживить фото", "payload": "theme:animate_photo"}],
+                *animate_photo_rows(),
             ])
             if new_user else
             self._main_menu_buttons(user_id)
@@ -3702,6 +3704,9 @@ class BotService:
         await self._show_themes(user_id)
 
     async def _begin_fixed_video(self, user_id: int) -> None:
+        if not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         gift_available = await self.db.animation_gift_available(user_id)
         if not gift_available:
             user = await self.db.get_user(user_id)
@@ -3738,6 +3743,9 @@ class BotService:
             await self._show_themes(user_id)
 
     async def _request_video_description(self, user_id: int, photo_url: str) -> None:
+        if not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         user = await self.db.get_user(user_id)
         if (
             user is None
@@ -3784,6 +3792,9 @@ class BotService:
         )
 
     async def _start_video_generation(self, user_id: int, prompt: str) -> None:
+        if not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         if self.video is None:
             await self.max.send_message(
                 user_id,
@@ -3852,6 +3863,9 @@ class BotService:
         await self._send_video_queued_menu(user_id, position)
 
     async def _select_theme(self, user_id: int, theme: str) -> None:
+        if theme == 'animate_photo' and not ANIMATE_PHOTO_ENABLED:
+            await self._send_animate_photo_unavailable(user_id)
+            return
         # Retired menu entry: old category buttons open the current custom flow.
         # Already-reserved jobs and existing sessions retain their original theme.
         if theme == 'photosession':
@@ -4807,6 +4821,15 @@ class BotService:
         if photo_count not in (1, 2, 3, 4):
             raise ValueError('Joint photo supports up to 4 photos')
         return (photo_count + 1) // 2
+
+    async def _send_animate_photo_unavailable(self, user_id: int) -> None:
+        """Old buttons and unfinished dialogs end here while the section is off."""
+        await self.db.set_state(user_id, None)
+        await self.max.send_message(
+            user_id,
+            '🎬 **Оживление фото временно недоступно.**\n\nВыберите другой раздел 👇',
+            self._main_menu_buttons(user_id),
+        )
 
     async def _send_animate_photo_paid_required(self, user_id: int, user: Any | None = None) -> None:
         if user is None:

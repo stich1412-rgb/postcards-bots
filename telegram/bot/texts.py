@@ -1,3 +1,9 @@
+import os
+
+# "Animate photo" is switched off for now: no buttons, and old buttons answer
+# that the section is unavailable. Videos already in the queue are finished.
+ANIMATE_PHOTO_ENABLED = os.getenv('ANIMATE_PHOTO_ENABLED', '0') == '1'
+
 WELCOME = "🎨 Я создаю фотосессии и авторские праздничные открытки по фото лица!"
 
 SUBSCRIPTION_AFTER_PHOTO = "Фото сохранено. Нажмите кнопку ниже, чтобы продолжить генерацию."
