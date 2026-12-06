@@ -1,0 +1,252 @@
+"""Photo animation through PlusVibeAPI (grok-imagine-video:pixel).
+
+The client keeps the interface of ReAPIVideoClient, so the service does not
+care which provider animates the photo. Task ids are stored with a ``pv:``
+prefix; an id without it belongs to a job that was submitted to reAPI before
+the switch and is still polled there.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import random
+import time
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+from .reapi_video import ReAPIError, ReAPIVideoClient, ReAPIVideoResult
+
+
+log = logging.getLogger(__name__)
+
+TASK_PREFIX = "pv:"
+FAILED_STATUSES = frozenset({"fail", "failed", "error", "canceled", "cancelled"})
+
+
+class PlusVibeError(ReAPIError):
+    """Same status/code contract as ReAPIError, so existing handling applies."""
+
+    def __init__(self, status: int, code: str, message: str):
+        RuntimeError.__init__(self, f"PlusVibe {status} {code}: {message}")
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+class PlusVibeVideoClient:
+    BASE_URL = "https://plusvibeapi.ru"
+
+    def __init__(
+        self,
+        api_key: str,
+        session: aiohttp.ClientSession,
+        *,
+        legacy: ReAPIVideoClient | None = None,
+        model: str = "grok-imagine-video:pixel",
+        version: str = "1.5",
+        resolution: str = "480p",
+        aspect_ratio: str = "9:16",
+        max_retries: int = 5,
+        poll_seconds: float = 5.0,
+        max_wait_seconds: int = 60 * 60,
+    ):
+        self.api_key = api_key
+        self.session = session
+        self.legacy = legacy
+        self.model = model
+        self.version = version
+        self.resolution = resolution
+        self.aspect_ratio = aspect_ratio
+        self.max_retries = max(0, max_retries)
+        self.poll_seconds = max(2.0, poll_seconds)
+        self.max_wait_seconds = max(60, max_wait_seconds)
+
+    @classmethod
+    def configured(
+        cls,
+        session: aiohttp.ClientSession,
+        legacy: ReAPIVideoClient | None,
+        *,
+        resolution: str = "480p",
+        aspect_ratio: str = "9:16",
+        max_retries: int = 5,
+    ) -> "PlusVibeVideoClient | ReAPIVideoClient | None":
+        """Return the PlusVibe client when VIDEO_PROVIDER=plusvibe, else ``legacy``."""
+        if os.getenv("VIDEO_PROVIDER", "reapi").strip().lower() != "plusvibe":
+            return legacy
+        key = os.getenv("PLUSVIBE_API_KEY", "").strip()
+        if not key:
+            path = Path(os.getenv("PLUSVIBE_API_KEY_FILE", "/run/secrets/plusvibe-video.key"))
+            try:
+                key = path.read_text().strip()
+            except OSError:
+                key = ""
+        if not key:
+            log.error("VIDEO_PROVIDER=plusvibe but no PlusVibe key is available; using reAPI")
+            return legacy
+        return cls(
+            key,
+            session,
+            legacy=legacy,
+            model=os.getenv("PLUSVIBE_VIDEO_MODEL", "grok-imagine-video:pixel").strip(),
+            version=os.getenv("PLUSVIBE_VIDEO_VERSION", "1.5").strip(),
+            resolution=resolution,
+            aspect_ratio=aspect_ratio,
+            max_retries=max_retries,
+        )
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+    default_prompt = staticmethod(ReAPIVideoClient.default_prompt)
+
+    async def balance(self) -> float:
+        payload = await self._request_json("GET", "/v1/balance", retry_network=True)
+        return float(payload["balance"])
+
+    async def submit(
+        self,
+        image_url: str,
+        *,
+        duration: int,
+        audio: bool,
+        resolution: str | None = None,
+        user_prompt: str | None = None,
+    ) -> str:
+        if duration not in {6, 10}:
+            raise ValueError("Supported video durations are 6 and 10 seconds")
+        selected_resolution = resolution or self.resolution
+        if selected_resolution not in {"480p", "720p"}:
+            raise ValueError("Supported video resolutions are 480p and 720p")
+        request = {
+            "model": self.model,
+            "prompt": self.default_prompt(audio, user_prompt),
+            "opts": {
+                "version": self.version,
+                "input": "image-to-video",
+                "resolution": selected_resolution,
+                "duration": str(duration),
+                "aspect_ratio": self.aspect_ratio,
+                "image_url": image_url,
+            },
+        }
+        payload = await self._request_json(
+            "POST", "/api/media/generate", json=request, retry_network=False,
+        )
+        job_id = payload.get("jobId")
+        if payload.get("ok") is False or not isinstance(job_id, str) or not job_id:
+            raise PlusVibeError(
+                200,
+                str(payload.get("errorCode") or payload.get("error") or "invalid_response"),
+                str(payload.get("message") or payload.get("failMsg") or "Job id is missing")[:300],
+            )
+        return TASK_PREFIX + job_id
+
+    async def wait(self, task_id: str) -> ReAPIVideoResult:
+        if not task_id.startswith(TASK_PREFIX):
+            if self.legacy is None:
+                raise PlusVibeError(0, "unknown_task", "Task belongs to another provider")
+            return await self.legacy.wait(task_id)
+        job_id = task_id[len(TASK_PREFIX):]
+        deadline = time.monotonic() + self.max_wait_seconds
+        while True:
+            payload = await self._request_json(
+                "GET", f"/api/media/jobs/{job_id}", retry_network=True
+            )
+            status = str(payload.get("status") or "").lower()
+            if status == "success":
+                urls = payload.get("resultUrls") or []
+                if not urls or not isinstance(urls[0], str) or not urls[0]:
+                    raise PlusVibeError(200, "invalid_response", "Completed job has no video URL")
+                url = urls[0] if urls[0].startswith("http") else self.BASE_URL + urls[0]
+                log.info(
+                    "PlusVibe video completed job=%s model=%s price_rub=%s",
+                    job_id, payload.get("effectiveModel") or self.model, payload.get("priceRub"),
+                )
+                return ReAPIVideoResult(task_id=task_id, video_url=url, credits=None)
+            if status in FAILED_STATUSES:
+                code = str(
+                    payload.get("errorCode") or payload.get("failReason") or "task_failed"
+                )
+                message = str(
+                    payload.get("failReasonMessage") or payload.get("failMsg")
+                    or "Video generation failed"
+                )[:300]
+                raise PlusVibeError(200, code, message)
+            if time.monotonic() >= deadline:
+                raise PlusVibeError(504, "poll_timeout", "Video generation exceeded one hour")
+            await asyncio.sleep(self.poll_seconds)
+
+    async def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+        retry_network: bool,
+    ) -> dict[str, Any]:
+        for attempt in range(self.max_retries + 1):
+            try:
+                async with self.session.request(
+                    method,
+                    self.BASE_URL + path,
+                    headers=self.headers,
+                    json=json,
+                    timeout=aiohttp.ClientTimeout(total=45),
+                ) as response:
+                    try:
+                        payload = await response.json(content_type=None)
+                    except Exception:
+                        payload = {"error": (await response.text())[:300]}
+                    if response.status < 400:
+                        if not isinstance(payload, dict):
+                            raise PlusVibeError(
+                                response.status, "invalid_response", "JSON object expected"
+                            )
+                        return payload
+                    body = payload if isinstance(payload, dict) else {}
+                    error = body.get("error")
+                    code = str(
+                        body.get("errorCode")
+                        or (error.get("code") if isinstance(error, dict) else error)
+                        or "unknown"
+                    )[:80]
+                    message = str(
+                        body.get("message")
+                        or (error.get("message") if isinstance(error, dict) else "")
+                        or "Unknown PlusVibe error"
+                    )[:300]
+                    # A gateway may fail after accepting a billable POST. Only an
+                    # explicit rate-limit rejection is safe to resubmit; status
+                    # polling stays retryable on transient 5xx.
+                    retryable = response.status == 429 or (
+                        method.upper() == "GET"
+                        and response.status in {500, 502, 503, 504}
+                    )
+                    if not retryable or attempt >= self.max_retries:
+                        raise PlusVibeError(response.status, code, message)
+                    retry_after = response.headers.get("Retry-After")
+                    try:
+                        delay = float(retry_after) if retry_after else 2 ** attempt
+                    except ValueError:
+                        delay = 2 ** attempt
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                if not retry_network or attempt >= self.max_retries:
+                    raise PlusVibeError(0, "network_error", str(exc)) from exc
+                delay = 2 ** attempt
+
+            delay = min(30.0, max(1.0, delay)) + random.random() * 0.5
+            log.warning(
+                "Retrying PlusVibe %s %s in %.1fs (attempt %s/%s)",
+                method, path, delay, attempt + 1, self.max_retries,
+            )
+            await asyncio.sleep(delay)
+
+        raise PlusVibeError(500, "retry_exhausted", "PlusVibe retry loop exhausted")

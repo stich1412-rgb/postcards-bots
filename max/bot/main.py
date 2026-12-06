@@ -28,6 +28,7 @@ from .openai_images import OpenAIImagesClient
 from .timeweb_images import TimewebImages
 from .reapi_images import ReAPIImagesClient, TemporaryImageStore
 from .reapi_video import ReAPIVideoClient
+from .plusvibe_video import PlusVibeVideoClient
 from .reapi_rate_limit import ReAPIRequestLimiter
 from .reapi_text import ReAPIResponsesClient
 from .service import BotService
@@ -239,7 +240,8 @@ async def _run_webhook(
                 if muse_image else {theme: service.images.model for theme in
                     ("custom", "birthday", "morning", "night", "anniversary", "group_photo", "cleanup", "channel_template", "reference_photo", "channel_post_draft", "default")}),
             "image_results_per_generation": 1,
-            "video_model": settings.reapi_video_model,
+            "video_model": getattr(service.video, "model", settings.reapi_video_model),
+            "video_provider": "plusvibe" if isinstance(service.video, PlusVibeVideoClient) else "reapi",
             "video_duration": 6,
             "video_resolution": "480p",
             "video_generation_cost": 1,
@@ -487,6 +489,12 @@ async def async_main() -> None:
         )
         if video_client is None:
             log.warning('REAPI_API_KEY is empty; photo animation is disabled')
+        video_client = PlusVibeVideoClient.configured(
+            session, video_client,
+            resolution=settings.reapi_video_resolution,
+            aspect_ratio=settings.reapi_video_aspect_ratio,
+            max_retries=settings.openai_max_retries,
+        )
         metrica_client = (
             YandexMetricaClient(
                 settings.metrica_counter_id,

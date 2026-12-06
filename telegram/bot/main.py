@@ -22,6 +22,7 @@ from .db import Database, PostgresDatabase
 from .telegram_client import TelegramClient, normalize_update
 from .openai_images import OpenAIImagesClient
 from .reapi_video import ReAPIVideoClient
+from .plusvibe_video import PlusVibeVideoClient
 from .timeweb_images import TimewebImages
 from .reapi_images import ReAPIImagesClient, TemporaryImageStore
 from .reapi_rate_limit import ReAPIRequestLimiter
@@ -325,6 +326,12 @@ def build_ai_clients(settings: Settings, session: aiohttp.ClientSession):
             limiter=limiter,
         )
         if settings.reapi_api_key else None
+    )
+    video_client = PlusVibeVideoClient.configured(
+        session, video_client,
+        resolution=settings.reapi_video_resolution,
+        aspect_ratio=settings.reapi_video_aspect_ratio,
+        max_retries=settings.openai_max_retries,
     )
     return image_client, content_safety, video_client
 
