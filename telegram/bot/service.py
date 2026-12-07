@@ -3338,12 +3338,19 @@ class BotService:
             await self.db.release_toast(user_id, day)
             await self.max.send_message(user_id, TOAST_FAILED, toast_keyboard())
             return
-        await self.max.send_message(
+        response = await self.max.send_message(
             user_id,
             f'**🥂 Ваш тост:**\n\n{toast}\n\n'
             f'Отправьте новые пожелания — напишу ещё один. Осталось сегодня: **{left}**.',
             toast_keyboard(),
         )
+        # A written toast is a result: menu navigation must open a new message
+        # instead of replacing or deleting it.
+        try:
+            if message_id := self._sent_message_id(response):
+                await self.db.protect_message(message_id, user_id, kind='toast')
+        except Exception:
+            log.exception('Could not protect toast message for user %s', user_id)
 
     async def _send_theme_example(self, user_id: int, theme: str, caption: str) -> None:
         try:
