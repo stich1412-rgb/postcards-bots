@@ -197,6 +197,10 @@ class ReAPIImagesClient:
         return await self._generate(images, prompt, "medium", RESULT_PAIR_SIZE,
                                     category=category)
 
+    async def create_text_image(self, prompt, *, category):
+        """One result drawn from the prompt alone, without source photos."""
+        return await self._generate([], prompt, "medium", RESULT_PAIR_SIZE, category=category)
+
     async def create_postcard_pair(self, images, prompt, *, second_prompt=None, category=None):
         """Legacy Sunburst pair API; native interactive actions are singles."""
         if self.model == "muse-image":

@@ -50,6 +50,13 @@ from .country_restrictions import (
 )
 from .keyboards import image_result_keyboard, video_result_keyboard
 from .keyboards import animate_photo_rows
+from .keyboards import invitation_choice_keyboard, toast_keyboard
+from .texts import (
+    INVITATION_CHOICE, INVITATION_DETAILS, INVITATION_DETAILS_ACCEPTED_PHOTO,
+    TOAST_FAILED, TOAST_INTRO, TOAST_LIMIT_REACHED, TOAST_UNAVAILABLE,
+)
+from .toasts import TOAST_DAILY_LIMIT, ToastError
+from .openai_images import build_invitation_prompt
 from .texts import ANIMATE_PHOTO_ENABLED
 from .db import Database
 from .generation_recovery import (
@@ -87,7 +94,7 @@ from .delivery_receipts import (
     replay_delivery_receipts,
 )
 from .bonus_hub_db import BONUS_HUB_CHANNELS, BONUS_TEST_ADMIN_ID
-from .daily_styles import PER_GENERATION_THEMES
+from .daily_styles import PER_GENERATION_THEMES, moscow_date
 from .keyboards import (
     MANAGER_URL,
     SUPPORT_URL,
@@ -245,6 +252,8 @@ def requires_military_output_review(theme: str, description: str | None) -> bool
 VIDEO_DURATION = 6
 VIDEO_RESOLUTION = "720p"
 VIDEO_GENERATION_COST = 2
+# Stored in place of a photo address for an invitation that is drawn from text alone.
+TEXT_ONLY_SOURCE = 'text-only:invitation'
 # Jobs reserved under the previous tariff are still processed and refunded as booked.
 PREVIOUS_VIDEO_TARIFFS = frozenset({(6, "480p", 1)})
 # Historical reservations retain their original debits/refunds and accepted tasks.
@@ -499,6 +508,7 @@ class BotService:
         self._accepting_generations = False
         # Requests whose outcome cannot be recovered if the process stops midway.
         self._shutdown_critical_sections = 0
+        self.toasts = None  # set by main when a PlusVibe key is available
         self._video_generation_concurrency = max(
             1, int(getattr(settings, "video_generation_concurrency", 10))
         )
@@ -2184,6 +2194,18 @@ class BotService:
                 user_id, REFERENCE_PERSON_PHOTO, creation_back_keyboard()
             )
             return
+        if user['state'] == 'awaiting_toast_wishes' and text:
+            await self._send_toast(user_id, text)
+            return
+        if user['state'] == 'awaiting_invitation_details_photo' and text:
+            await self.db.set_state(user_id, 'awaiting_photo', 'invitation', text.strip()[:1000])
+            await self._send_creation_message(
+                user_id, INVITATION_DETAILS_ACCEPTED_PHOTO, creation_back_keyboard(),
+            )
+            return
+        if user['state'] == 'awaiting_invitation_details_text' and text:
+            await self._start_invitation_without_photo(user_id, text.strip()[:1000])
+            return
         if user["state"] == "awaiting_custom_description" and text:
             await self.db.set_state(user_id, "awaiting_photo", "custom", text[:1000])
             await self._send_creation_message(
@@ -2441,6 +2463,16 @@ class BotService:
         elif user["state"] == "awaiting_custom_description":
             await self._send_creation_message(
                 user_id, CUSTOM_DESCRIPTION, creation_back_keyboard()
+            )
+        elif user['state'] == 'awaiting_toast_wishes':
+            await self._send_creation_message(user_id, TOAST_INTRO, toast_keyboard())
+        elif user['state'] == 'choosing_invitation_mode':
+            await self._send_creation_message(
+                user_id, INVITATION_CHOICE, invitation_choice_keyboard()
+            )
+        elif user['state'] in {'awaiting_invitation_details_photo', 'awaiting_invitation_details_text'}:
+            await self._send_creation_message(
+                user_id, INVITATION_DETAILS, creation_back_keyboard()
             )
         elif user['state'] == 'awaiting_reference_example':
             await self._send_creation_message(
@@ -3140,6 +3172,10 @@ class BotService:
                 await self.payments.check_order(payload.partition(':')[2], user_id)
             elif payload.startswith("category:"):
                 await self._show_theme_category(user_id, payload.partition(":")[2])
+            elif payload == 'toast:start':
+                await self._begin_toast(user_id)
+            elif payload in {'invitation:photo', 'invitation:text'}:
+                await self._select_invitation_mode(user_id, payload.partition(':')[2])
             elif payload.startswith("theme:"):
                 theme = payload.partition(":")[2]
                 await self._select_theme(user_id, theme)
@@ -3921,6 +3957,12 @@ class BotService:
                 )
                 return
             await self._begin_fixed_video(user_id)
+        elif theme == 'invitation':
+            await self.db.set_state(user_id, 'choosing_invitation_mode', theme)
+            await self._send_creation_message(
+                user_id, INVITATION_CHOICE, invitation_choice_keyboard(),
+                routine_navigation=True,
+            )
         elif theme == "custom":
             await self.db.set_state(user_id, "awaiting_custom_description", theme)
             await self._send_theme_example(
@@ -3928,7 +3970,7 @@ class BotService:
                 theme,
                 CUSTOM_DESCRIPTION,
             )
-        elif theme in {"morning", "birthday", "night", "anniversary"}:
+        elif theme in {"morning", "birthday", "night", "anniversary", "new_year"}:
             await self.db.set_state(user_id, "awaiting_photo", theme)
             await self._send_creation_message(
                 user_id, "📸 Отправьте фото:", creation_back_keyboard(),
@@ -3944,6 +3986,75 @@ class BotService:
                 theme,
                 photo_instruction,
             )
+
+    async def _select_invitation_mode(self, user_id: int, mode: str) -> None:
+        user = await self.db.get_user(user_id)
+        if user is None or int(user['balance']) < 1:
+            await self._send_no_balance(user_id)
+            return
+        state = ('awaiting_invitation_details_photo' if mode == 'photo'
+                 else 'awaiting_invitation_details_text')
+        await self.db.set_state(user_id, state, 'invitation')
+        await self._send_creation_message(
+            user_id, INVITATION_DETAILS, creation_back_keyboard(), routine_navigation=True,
+        )
+
+    async def _start_invitation_without_photo(self, user_id: int, details: str) -> None:
+        """Queue an invitation drawn from the text alone, through the usual admission."""
+        await self.db.set_state(user_id, 'awaiting_photo', 'invitation', details)
+        await self.db.set_pending_photo(user_id, TEXT_ONLY_SOURCE)
+        if not getattr(self.settings, 'subscription_required', True):
+            await self._start_pending_generation(user_id)
+            await self._clear_creation_message(user_id)
+            return
+        position = self._active_generations + self._generation_queue.qsize() + 1
+        await self.max.send_message(
+            user_id,
+            f'**✅ Описание принято и поставлено в очередь.**\n\n'
+            f'Позиция: **{position}**. Готовое приглашение придёт автоматически.'
+            + QUEUE_MAIN_MENU_HINT,
+            return_to_main_menu_keyboard(),
+        )
+        await self.max.send_message(
+            user_id, SUBSCRIPTION_AFTER_PHOTO, subscription_keyboard(),
+            disable_link_preview=True,
+        )
+        await self._clear_creation_message(user_id)
+
+    async def _begin_toast(self, user_id: int) -> None:
+        if self.toasts is None:
+            await self.max.send_message(user_id, TOAST_UNAVAILABLE, toast_keyboard())
+            return
+        await self.db.set_state(user_id, 'awaiting_toast_wishes')
+        await self._send_creation_message(
+            user_id, TOAST_INTRO, toast_keyboard(), routine_navigation=True,
+        )
+
+    async def _send_toast(self, user_id: int, wishes: str) -> None:
+        """A free toast from the user's wishes; at most TOAST_DAILY_LIMIT a day."""
+        if self.toasts is None:
+            await self.max.send_message(user_id, TOAST_UNAVAILABLE, toast_keyboard())
+            return
+        day = moscow_date().isoformat()
+        left = await self.db.reserve_toast(user_id, day, TOAST_DAILY_LIMIT)
+        if left is None:
+            await self.max.send_message(
+                user_id, TOAST_LIMIT_REACHED.format(limit=TOAST_DAILY_LIMIT), toast_keyboard(),
+            )
+            return
+        try:
+            toast = await self.toasts.write(wishes)
+        except ToastError as exc:
+            log.warning('Toast for user %s failed: %s', user_id, exc)
+            await self.db.release_toast(user_id, day)
+            await self.max.send_message(user_id, TOAST_FAILED, toast_keyboard())
+            return
+        await self.max.send_message(
+            user_id,
+            f'**🥂 Ваш тост:**\n\n{toast}\n\n'
+            f'Отправьте новые пожелания — напишу ещё один. Осталось сегодня: **{left}**.',
+            toast_keyboard(),
+        )
 
     async def _send_theme_example(self, user_id: int, theme: str, caption: str) -> None:
         if skip_navigation_reply():
@@ -4439,11 +4550,12 @@ class BotService:
         self._ready_result_owners.add(('image', generation_id))
         ready = False
         try:
-            source_urls = photo_urls or (photo_url,)
+            text_only = theme == 'invitation' and photo_url == TEXT_ONLY_SOURCE and not photo_urls
+            source_urls = () if text_only else (photo_urls or (photo_url,))
             downloaded = await asyncio.gather(
                 *(self.max.download_image(url) for url in source_urls)
             )
-            photo, content_type = downloaded[0]
+            photo, content_type = downloaded[0] if downloaded else (b'', 'image/jpeg')
             if post_template_code is not None:
                 if not CHANNEL_POST_CODE_RE.fullmatch(post_template_code):
                     raise ValueError('Invalid channel post template code')
@@ -4457,6 +4569,8 @@ class BotService:
                 scene = await describe_reference_scene(self.content_safety, *downloaded[0])
                 reference_ratio = await asyncio.to_thread(reference_aspect_ratio, downloaded[0][0])
                 prompt = build_reference_photo_prompt(custom_description or '', scene)
+            elif theme == 'invitation':
+                prompt = build_invitation_prompt(custom_description, with_photo=not text_only)
             else:
                 prompt = build_prompt(
                     theme, custom_description,
@@ -4476,6 +4590,8 @@ class BotService:
                 result = await self.images.create_group_photo(inputs, prompt)
             elif theme == 'reference_photo':
                 result = await self.images.create_reference_photo(inputs, prompt, aspect_ratio=reference_ratio)
+            elif text_only:
+                result = await self.images.create_text_image(prompt, category=result_category)
             else:
                 result = await self.images.create_interactive_image(
                     inputs, prompt, category=result_category,
@@ -4483,6 +4599,7 @@ class BotService:
             # Persist the native single before review or optional DB reads.
             ready_caption = ("**👥 Ваше совместное фото готово!**" if single_group else
                              "**🖼 Ваше фото по референсу готово!**" if theme == 'reference_photo' else
+                             "**💌 Ваше приглашение готово!**" if theme == 'invitation' else
                              "🎉 **Ваша авторская открытка готова!**")
             await receipt_io(persist_ready_result, self.db.path, 'image', generation_id,
                              user_id=user_id, caption=ready_caption, image_bytes=result)
@@ -4677,6 +4794,8 @@ class BotService:
             heading = '**🖼 Ваше фото по референсу готово!**'
         elif theme == 'cleanup':
             heading = '**🪄 Ваша фотография скорректирована!**'
+        elif theme == 'invitation':
+            heading = '**💌 Ваше приглашение готово!**'
         else:
             heading = "🎉 **Ваша авторская открытка готова!**"
 

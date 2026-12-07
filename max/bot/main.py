@@ -29,6 +29,7 @@ from .openai_images import OpenAIImagesClient
 from .timeweb_images import TimewebImages
 from .reapi_images import ReAPIImagesClient, TemporaryImageStore
 from .reapi_video import ReAPIVideoClient
+from .toasts import ToastWriter
 from .plusvibe_video import PlusVibeVideoClient
 from .reapi_rate_limit import ReAPIRequestLimiter
 from .reapi_text import ReAPIResponsesClient
@@ -532,6 +533,7 @@ async def async_main() -> None:
             content_safety,
         )
         service.vk_ads = VKAds(db, session)
+        service.toasts = ToastWriter.configured(session)
         await service.vk_ads.start()
         await service.start()
         try:
