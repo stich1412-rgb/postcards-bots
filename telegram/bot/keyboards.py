@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from urllib.parse import urlencode
 
-from .texts import THEMES, ACTIVE_THEMES, ANIMATE_PHOTO_ENABLED
+from .texts import THEMES, ACTIVE_THEMES, ANIMATE_PHOTO_ENABLED, TOAST_BUTTON
 
 
 MANAGER_URL = "https://t.me/leon_avto"
@@ -74,16 +74,37 @@ def theme_keyboard() -> list[dict]:
 
     layout = (
         ('custom',),
+        ('new_year',),
         ('birthday',),
         ('morning', 'night'),
         ('anniversary', 'group_photo'),
         ('reference_photo', 'cleanup'),
     )
-    assert tuple(key for row in layout for key in row) == ("custom",) + tuple(key for key in ACTIVE_THEMES if key not in {"animate_photo", "photosession", "custom"})
+    # The free toasts are not a generation theme; "Приглашения" follows them.
+    tail = ('invitation',)
+    assert tuple(key for row in layout for key in row) + tail == ("custom",) + tuple(key for key in ACTIVE_THEMES if key not in {"animate_photo", "photosession", "custom"})
     rows = [[theme_button(key) for key in row] for row in layout]
     rows.extend(animate_photo_rows())
+    rows.append([{"type": "callback", "text": TOAST_BUTTON, "payload": "toast:start"}])
+    rows.extend([theme_button(key)] for key in tail)
     rows.append([{"type": "callback", "text": "↩️ Назад", "payload": "main_menu"}])
     return keyboard(rows)
+
+
+def invitation_choice_keyboard() -> list[dict]:
+    return keyboard(
+        [
+            [{"type": "callback", "text": "📸 С фото человека", "payload": "invitation:photo"}],
+            [{"type": "callback", "text": "🖋 Без фото", "payload": "invitation:text"}],
+            [{"type": "callback", "text": "↩️ Назад", "payload": "creation_back"}],
+        ]
+    )
+
+
+def toast_keyboard() -> list[dict]:
+    return keyboard(
+        [[{"type": "callback", "text": "↩️ К категориям", "payload": "create_card"}]]
+    )
 
 
 def creation_back_keyboard() -> list[dict]:

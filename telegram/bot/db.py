@@ -45,6 +45,13 @@ SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
+CREATE TABLE IF NOT EXISTS toast_usage (
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
     first_name TEXT,
@@ -1293,6 +1300,45 @@ class Database(
         return await (
             await self._db().execute("SELECT * FROM users WHERE user_id=?", (user_id,))
         ).fetchone()
+
+    async def reserve_toast(self, user_id: int, day: str, limit: int) -> int | None:
+        """Count one free toast for the day; the toasts left, or None at the limit."""
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute(
+                    "INSERT OR IGNORE INTO toast_usage(user_id, day, used) VALUES (?, ?, 0)",
+                    (user_id, day),
+                )
+                cursor = await db.execute(
+                    "UPDATE toast_usage SET used=used+1 WHERE user_id=? AND day=? AND used<?",
+                    (user_id, day, limit),
+                )
+                changed = cursor.rowcount
+                row = await (await db.execute(
+                    "SELECT used FROM toast_usage WHERE user_id=? AND day=?", (user_id, day),
+                )).fetchone()
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+        if changed != 1:
+            return None
+        return max(0, limit - int(row["used"]))
+
+    async def release_toast(self, user_id: int, day: str) -> None:
+        """Give back a counted toast that was not delivered."""
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute(
+                    "UPDATE toast_usage SET used=used-1 WHERE user_id=? AND day=? AND used>0",
+                    (user_id, day),
+                )
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
 
     async def set_state(
         self,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 
 MOSCOW_TIME = timezone(timedelta(hours=3))
-ROTATING_THEMES = frozenset({"morning", "birthday", "anniversary", "night"})
+ROTATING_THEMES = frozenset({"morning", "birthday", "anniversary", "night", "new_year"})
 PER_GENERATION_THEMES = ROTATING_THEMES
 
 THEME_SCENES = {'morning': ('a sunlit breakfast terrace above a calm lake, with porcelain coffee and wildflowers',
@@ -556,6 +556,107 @@ THEME_COLOR_DIRECTION = {'morning': 'Fresh, joyful, sunlit morning energy. Make 
              'luminous accents. Make the setting exuberant and welcoming while keeping the portrait and greeting '
              'clean and prominent.'}
 
+# ---- New Year postcard: the same rotating art direction as the other greeting themes.
+THEME_SCENES['new_year'] = (
+    'a cosy living room with a lavishly decorated fir tree, glowing garlands and wrapped gifts',
+    'a snowy city square at blue hour with a tall illuminated fir tree and sparkling garlands',
+    'a wooden chalet veranda among snow-covered pines, with lanterns and falling snow',
+    'an elegant New Year dinner table with crystal glasses, tangerines, candles and fir branches',
+    'a winter forest glade with a decorated fir tree, soft snowdrifts and warm fairy lights',
+    'a festive ice rink at night under strings of lights, with a glowing fir tree in the background',
+    'a grand hall with a towering fir tree, golden baubles and a sparkling chandelier',
+    'a window seat overlooking a snowy evening street, with a garland-framed window and hot cocoa',
+    'a night sky full of colourful fireworks above a snow-covered old town',
+    'a fireplace corner with stockings, fir garlands, candles and a plate of ginger cookies',
+    'a fairytale winter village with snowy roofs, glowing windows and a decorated fir tree',
+    'a festive winter market with wooden stalls, lanterns, garlands and gently falling snow',
+    'a snow-covered park alley lined with lit trees, with a red sleigh full of gifts',
+    'a rooftop terrace above a glittering winter city at midnight, with sparklers and champagne',
+    'a bright studio set with a white fir tree, silver and blue baubles and soft falling confetti',
+    'a mountain valley at dusk with snowy peaks, a small lit cabin and a decorated fir tree',
+    'a classic ballroom with a clock nearing midnight, serpentine streamers and golden lights',
+    'a winter greenhouse with frosted glass, fir wreaths, red berries and warm lamp light',
+    'a snowy riverside promenade with festive arches of light and a tall fir tree',
+)
+THEME_PALETTES['new_year'] = (
+    'festive red, deep fir green, warm gold and snowy white',
+    'icy blue, silver, crisp white and a touch of warm gold',
+    'burgundy, champagne gold, cream and dark evergreen',
+    'midnight blue, sparkling gold, pearl white and ruby red',
+    'emerald green, cranberry red, copper and soft ivory',
+    'frosty turquoise, lilac, silver and pure white',
+    'warm amber, cinnamon, fir green and candlelight gold',
+    'royal purple, antique gold, snow white and deep green',
+    'scarlet, snow white, glossy black and bright gold',
+    'powder pink, rose gold, cream and soft winter grey',
+    'sapphire blue, crystal white, silver and warm lantern orange',
+    'tangerine orange, fir green, cream and festive gold',
+    'deep teal, bronze, ivory and berry red',
+    'champagne, pearl, soft gold and gentle sky blue',
+    'ruby red, emerald, sapphire and gold like glass baubles',
+    'navy blue, frosted silver, white and glowing golden light',
+)
+THEME_WARDROBE['new_year'] = (
+    'a cosy cream cable-knit sweater',
+    'an elegant deep red evening outfit',
+    'a festive emerald green velvet outfit',
+    'a warm white knit sweater with a subtle Nordic pattern',
+    'a smart navy outfit with a silver accent',
+    'a champagne satin festive outfit',
+    'a classic winter coat with a soft scarf',
+    'a burgundy knit outfit with a golden brooch',
+    'a snow-white festive outfit with delicate sparkle',
+    'a stylish dark outfit with a subtle golden shimmer',
+    'a soft grey wool sweater with a red scarf',
+    'an elegant black velvet outfit with a festive detail',
+    'a warm fir-green cardigan over a light top',
+    'a silver-toned festive outfit',
+    'a cosy beige turtleneck with a plaid scarf',
+    'a festive sapphire blue outfit',
+    'a light fur-trimmed winter outfit',
+    'a classic red sweater with a white collar',
+)
+THEME_SCENE_DETAILS['new_year'] = (
+    'glowing garlands and wrapped gifts with satin ribbons',
+    'falling snowflakes and a sparkling fir tree',
+    'tangerines, fir branches and golden baubles',
+    'candles, crystal glasses and a bowl of sweets',
+    'sparklers and soft bokeh lights',
+    'a festive wreath with red berries and pine cones',
+    'colourful fireworks and serpentine streamers',
+    'a cup of hot cocoa and ginger cookies',
+    'glass baubles, tinsel and warm fairy lights',
+    'a snow-dusted lantern and fir garlands',
+    'gift boxes, golden stars and confetti',
+    'frosted window patterns and candlelight',
+    'a red sleigh, snowdrifts and lit trees',
+    'a clock showing almost midnight and champagne glasses',
+    'silver snowflakes and blue baubles',
+    'pine cones, cinnamon sticks and dried orange slices',
+    'a garland-framed window and soft snow outside',
+    'festive crackers, ribbons and a small fir tree',
+    'strings of lights above a snowy street',
+)
+THEME_LIGHTING['new_year'] = (
+    'warm glowing garland light with soft sparkling bokeh',
+    'cool winter blue-hour light with warm golden accents',
+    'cosy candlelight and fireplace glow',
+    'bright festive studio light with gentle sparkle',
+    'soft snowy daylight with warm fill on the face',
+    'night-time fairy lights with colourful fireworks glow',
+    'golden chandelier light with luminous highlights',
+    'gentle lantern light in falling snow',
+    'crisp frosty light with silver reflections',
+    'warm window light against a blue winter evening',
+    'sparkler glow with rich warm highlights',
+)
+THEME_COLOR_DIRECTION['new_year'] = (
+    'A joyful, magical New Year celebration. Make the fir tree, garlands, baubles, snow and lights rich, '
+    'colourful and luminous. Keep the scene clearly wintery and festive while the portrait and the '
+    'greeting stay clean and prominent; avoid a dull grey or washed-out winter look.'
+)
+
+
 def moscow_date() -> date:
     return datetime.now(MOSCOW_TIME).date()
 
@@ -571,7 +672,7 @@ def _large_greeting_headline(theme: str) -> str:
             "Keep all letters and flourishes inside safe margins, preserve the exact words and punctuation, "
             "and never cover the face or eyes. Recompose the portrait if needed while preserving likeness and natural proportions."
         )
-    if theme not in {"morning", "anniversary", "night"}:
+    if theme not in {"morning", "anniversary", "night", "new_year"}:
         return ""
     return (
         " Headline scale and celebratory finish: use the same luxurious, decorative, "
@@ -603,7 +704,7 @@ def daily_art_direction(
         "and whether teeth are visible. Do not add a smile, grin, smiling eyes or exposed teeth if absent in the source. "
         "A neutral or serious face must stay neutral or serious; a source smile may be preserved without exaggeration. "
         "Festive mood and styling must not change the person's facial expression."
-        if theme in {"birthday", "morning", "night"}
+        if theme in {"birthday", "morning", "night", "new_year"}
         else ""
     )
     day = (for_date or moscow_date()).toordinal()
