@@ -5935,8 +5935,17 @@ class BotService:
     ) -> None:
         if kind == 'image':
             self._uncertain_generation_ids.add(generation_id)
+            # Close the journal: an unfinished one is dispatched again every few
+            # seconds, and each pass repeats this record and the admin notice.
+            try:
+                record = self.image_jobs.get(generation_id) if self.image_jobs else None
+                if record and record.get('phase') not in {'done', 'failed', 'review'}:
+                    self.image_jobs.update(generation_id, phase='review')
+            except Exception:
+                log.exception("Could not close image journal %s", generation_id)
         else:
             self._delivered_video_ids.add(generation_id)
+        log.warning("Uncertain %s outcome id=%s reason=%s", kind, generation_id, reason)
         result_path = None
         try:
             result_path = await receipt_io(persist_uncertain_delivery_receipt,
