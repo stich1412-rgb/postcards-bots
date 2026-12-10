@@ -7,6 +7,7 @@ from .media_download import configure_download_session, configure_limit_file, st
 import asyncio
 import hashlib
 import json
+import os
 import logging
 import signal
 import time
@@ -227,9 +228,13 @@ async def _run_webhook(
         return web.json_response({
             "status": "ok",
 
-            "image_primary": ({"provider": "timeweb", "model": TimewebImages.MODEL,
-                               "quality": "low", "reserve": ["reapi", "openai"],
-                               "size": "1008x1008"}
+            "image_primary": (({"provider": "plusvibe", "model": service.images.timeweb.MODEL,
+                                "quality": "low", "reserve": ["timeweb", "reapi", "openai"],
+                                "size": "1008x1008"}
+                               if type(service.images.timeweb).__name__ == "PlusVibeImages" else
+                               {"provider": "timeweb", "model": TimewebImages.MODEL,
+                                "quality": "low", "reserve": ["reapi", "openai"],
+                                "size": "1008x1008"})
                               if getattr(service.images, "timeweb", None) else None),
             "media_download": media_download_stats(),
             "image_fallback": ({"provider":"openai","model":"gpt-image-2.5-sunburst","quality":"low","gift_quality":"low",
@@ -462,6 +467,15 @@ async def async_main() -> None:
             image_client.fallback = OpenAIImageFallback(db, settings.openai_api_key, session, image_client._normalize_output)
             await image_client.fallback.initialize()
         image_client.timeweb = TimewebImages.configured(session)
+        if os.getenv('IMAGE_PRIMARY', '').strip().lower() == 'plusvibe':
+            # Temporary switch: PlusVibe answers first, Timeweb takes what it cannot.
+            from .plusvibe_images import PlusVibeImages
+            plusvibe = PlusVibeImages.configured(session, image_client.timeweb)
+            if plusvibe is not None:
+                image_client.timeweb = plusvibe
+                log.info('Image primary switched to PlusVibe model=%s', plusvibe.MODEL)
+            else:
+                log.warning('IMAGE_PRIMARY=plusvibe ignored: key or Timeweb client is missing')
         log.info("Image provider=%s model=%s quality=%s size=%s concurrency=%s",
                  settings.image_provider, image_client.model, image_client.quality,
                  image_client.size, settings.generation_concurrency)
