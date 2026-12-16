@@ -298,6 +298,10 @@ async def _run_webhook(
             "database_locks_60s": sum(entry[2] for entry in recent),
             "database_lock_60s": (service.db._lock.snapshot()
                                   if hasattr(service.db._lock, "snapshot") else None),
+            "database_inbox_lock_60s": (
+                service.db._inbox_lock.snapshot()
+                if getattr(service.db, "_inbox_lock", None) is not service.db._lock
+                and hasattr(service.db._inbox_lock, "snapshot") else None),
             "webhook_suppressed_60s": sum(
                 now - at <= 60 for at, _ in webhook_suppressed
             ),

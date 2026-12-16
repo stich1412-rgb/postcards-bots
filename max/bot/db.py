@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import secrets
 import sqlite3
 import time
@@ -699,6 +700,11 @@ class Database(
         self.path = path
         self.conn: aiosqlite.Connection | None = None
         self._lock = TimedLock()
+        # Webhook inbox bookkeeping (enqueue, claim, finish, duplicate marks) may
+        # run on its own connection so that it does not queue behind business
+        # queries. Until such a connection exists both names mean the main one.
+        self._inbox_lock = self._lock
+        self.inbox_conn = None
         self.hour_subscription_offer_wakeup = asyncio.Event()
         self.referral_notification_wakeup = asyncio.Event()
         self._pending_webhook_claim: dict[str, Any] | None = None
@@ -1107,7 +1113,17 @@ class Database(
         jobs, self._resumable_generation_jobs = self._resumable_generation_jobs, []
         return jobs
 
+    def _inbox_db(self):
+        """Connection for the webhook inbox; the main one when there is no separate lane."""
+        return self.inbox_conn if self.inbox_conn is not None else self._db()
+
     async def close(self) -> None:
+        inbox_conn = getattr(self, 'inbox_conn', None)
+        if inbox_conn is not None:
+            try:
+                await inbox_conn.close()
+            except Exception:
+                pass
         report_conn = getattr(self, 'report_conn', None)
         if report_conn is not None:
             try:
@@ -1161,8 +1177,8 @@ class Database(
     async def claim_update(self, fingerprint: str) -> bool:
         now = int(time.time())
         stale_before = now - 600
-        async with self._lock:
-            db = self._db()
+        async with self._inbox_lock:
+            db = self._inbox_db()
             cursor = await db.execute(
                 """INSERT INTO processed_updates(fingerprint, status, claimed_at)
                    VALUES (?, 'processing', ?)
@@ -1176,8 +1192,8 @@ class Database(
             return cursor.rowcount == 1
 
     async def finish_update(self, fingerprint: str, success: bool) -> None:
-        async with self._lock:
-            db = self._db()
+        async with self._inbox_lock:
+            db = self._inbox_db()
             if success:
                 await db.execute(
                     "UPDATE processed_updates SET status='done' WHERE fingerprint=?",
@@ -1190,8 +1206,8 @@ class Database(
             await db.commit()
 
     async def processed_update_status(self, fingerprint: str) -> str | None:
-        async with self._lock:
-            row = await (await self._db().execute(
+        async with self._inbox_lock:
+            row = await (await self._inbox_db().execute(
                 "SELECT status FROM processed_updates WHERE fingerprint=?",
                 (self._stored_digest(fingerprint),),
             )).fetchone()
@@ -1204,8 +1220,8 @@ class Database(
         """Commit the event before acknowledging MAX; duplicate deliveries are harmless."""
         received_at = time.time_ns()
         payload = json.dumps(update, ensure_ascii=False, separators=(",", ":"))
-        async with self._lock:
-            db = self._db()
+        async with self._inbox_lock:
+            db = self._inbox_db()
             source = photo_input(update, fingerprint, received_at // 1_000_000) if photos_ready(update) else None
             if source is not None:
                 seen = await (await db.execute(
@@ -1239,8 +1255,8 @@ class Database(
 
     async def webhook_has_later_update(self, event_key: str) -> bool:
         """An obsolete presentation can be omitted; all queued actions still run."""
-        async with self._lock:
-            row = await (await self._db().execute(
+        async with self._inbox_lock:
+            row = await (await self._inbox_db().execute(
                 """SELECT 1 AS n FROM webhook_inbox later
                    JOIN webhook_inbox current ON current.event_key=?
                    WHERE later.user_id=current.user_id AND (
@@ -1252,8 +1268,8 @@ class Database(
 
     async def recover_webhook_inbox(self) -> None:
         """A process restart cannot leave a claimed event permanently stranded."""
-        async with self._lock:
-            db = self._db()
+        async with self._inbox_lock:
+            db = self._inbox_db()
             await db.execute(
                 "UPDATE webhook_inbox SET status='pending', next_attempt_at=0 "
                 "WHERE status='processing'"
@@ -1262,8 +1278,8 @@ class Database(
 
     async def claim_webhook_update(self) -> dict[str, Any] | None:
         now = int(time.time())
-        async with self._lock:
-            db = self._db()
+        async with self._inbox_lock:
+            db = self._inbox_db()
             if self._pending_webhook_claim is not None:
                 claim = self._pending_webhook_claim
                 row = await (await db.execute(
@@ -1320,8 +1336,8 @@ class Database(
         Returns True only when the event was moved to dead letters. Waiting for
         a pre-restart processing claim is not a failed handling attempt.
         """
-        async with self._lock:
-            db = self._db()
+        async with self._inbox_lock:
+            db = self._inbox_db()
             try:
                 await db.execute("BEGIN IMMEDIATE")
                 quarantined = False
@@ -1361,8 +1377,8 @@ class Database(
                 raise
 
     async def webhook_inbox_stats(self) -> dict[str, int]:
-        async with self._lock:
-            row = await (await self._db().execute(
+        async with self._inbox_lock:
+            row = await (await self._inbox_db().execute(
                 """SELECT COUNT(*) AS total,
                           SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
                           SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing,
@@ -3978,6 +3994,23 @@ class PostgresDatabase(Database):
             import logging
             logging.getLogger(__name__).warning(
                 'Report connection unavailable, using the main one: %s', type(exc).__name__)
+        if os.getenv('DB_INBOX_CONNECTION', '1').strip() != '0':
+            async def inbox_connection_factory():
+                return await psycopg.AsyncConnection.connect(
+                    self.dsn, autocommit=True, row_factory=compatible_row, connect_timeout=10,
+                    application_name='bot-inbox',
+                )
+            try:
+                self.inbox_conn = PgCompatConnection(
+                    await inbox_connection_factory(), reconnect_factory=inbox_connection_factory)
+                self._inbox_lock = TimedLock()
+                logging.getLogger(__name__).info('Webhook inbox uses its own database connection')
+            except Exception as exc:
+                # The inbox then shares the main connection and lock exactly as before.
+                self.inbox_conn = None
+                self._inbox_lock = self._lock
+                logging.getLogger(__name__).warning(
+                    'Inbox connection unavailable, using the main one: %s', type(exc).__name__)
         manual_backfill_needed = False
         if initialize:
             column = await self.conn.execute(
