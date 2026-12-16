@@ -4004,12 +4004,12 @@ class PostgresDatabase(Database):
                 self.inbox_conn = PgCompatConnection(
                     await inbox_connection_factory(), reconnect_factory=inbox_connection_factory)
                 self._inbox_lock = TimedLock()
-                logging.getLogger(__name__).info('Webhook inbox uses its own database connection')
+                log.info('Webhook inbox uses its own database connection')
             except Exception as exc:
                 # The inbox then shares the main connection and lock exactly as before.
                 self.inbox_conn = None
                 self._inbox_lock = self._lock
-                logging.getLogger(__name__).warning(
+                log.warning(
                     'Inbox connection unavailable, using the main one: %s', type(exc).__name__)
         manual_backfill_needed = False
         if initialize:
