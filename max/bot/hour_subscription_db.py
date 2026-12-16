@@ -83,14 +83,14 @@ class HourSubscriptionDatabaseMixin:
         return cursor.rowcount == 1
 
     async def next_hour_subscription_offer_at(self) -> int | None:
-        row = await (await self._db().execute("""
+        row = await (await self._read_db().execute("""
             SELECT MIN(CASE WHEN due_at>next_attempt_at THEN due_at ELSE next_attempt_at END)
             FROM hour_subscription_offers WHERE status='pending'
         """)).fetchone()
         return row[0]
 
     async def hour_subscription_offer_eligible(self, user_id: int, now: int) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             """SELECT 1 FROM users u
                WHERE u.user_id=? AND u.created_at<=?
                  AND u.created_at>=(SELECT started_at FROM analytics_milestones WHERE name=?)

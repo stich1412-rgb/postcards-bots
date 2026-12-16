@@ -17,14 +17,14 @@ CREATE INDEX IF NOT EXISTS image_output_reviews_status ON image_output_reviews(s
 
 class ImageReviewDatabaseMixin:
     async def image_review(self, generation_id):
-        async with self._lock:
-            return await (await self._db().execute('SELECT * FROM image_output_reviews WHERE generation_id=?', (generation_id,))).fetchone()
+        async with self._gen_lock:
+            return await (await self._gen_db().execute('SELECT * FROM image_output_reviews WHERE generation_id=?', (generation_id,))).fetchone()
 
     async def set_image_review(self, generation_id, user_id, status, categories=(), *, policy_version=0):
         if status not in {'approved','rejected'}:
             raise ValueError('Invalid image review verdict')
-        async with self._lock:
-            db = self._db()
+        async with self._gen_lock:
+            db = self._gen_db()
             try:
                 # A saved rejection can never be overwritten by another review.
                 await db.execute('''INSERT INTO image_output_reviews
@@ -41,14 +41,14 @@ class ImageReviewDatabaseMixin:
                 raise
 
     async def rejected_image_reviews(self):
-        async with self._lock:
-            return await (await self._db().execute("""SELECT * FROM image_output_reviews
+        async with self._gen_lock:
+            return await (await self._gen_db().execute("""SELECT * FROM image_output_reviews
                 WHERE status='rejected' AND notice_status='pending'
                 ORDER BY updated_at LIMIT 20""")).fetchall()
 
     async def claim_image_rejection_notice(self, generation_id):
-        async with self._lock:
-            db = self._db()
+        async with self._gen_lock:
+            db = self._gen_db()
             try:
                 cursor = await db.execute("""UPDATE image_output_reviews SET notice_status='attempted'
                     WHERE generation_id=? AND notice_status='pending' AND status='rejected'""", (generation_id,))

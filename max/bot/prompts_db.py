@@ -37,7 +37,7 @@ class PromptsDatabaseMixin:
         )).fetchall()
 
     async def prompts_snapshot_complete(self) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT value FROM prompts_offer_meta WHERE key='snapshot_completed_at'"
         )).fetchone()
         return row is not None
@@ -88,7 +88,7 @@ class PromptsDatabaseMixin:
                 raise
 
     async def prompts_recipient(self, user_id: int):
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             "SELECT * FROM prompts_offer_recipients WHERE user_id=?", (user_id,)
         )).fetchone()
 
@@ -103,7 +103,7 @@ class PromptsDatabaseMixin:
             await self._db().commit()
 
     async def prompts_pending_ids(self) -> list[int]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             """SELECT user_id FROM prompts_offer_recipients
                WHERE delivery_status='pending' ORDER BY user_id"""
         )).fetchall()
@@ -199,7 +199,7 @@ class PromptsDatabaseMixin:
                 raise
 
     async def prompts_refresh_ids(self) -> list[int]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             """SELECT user_id FROM prompts_offer_recipients
                WHERE delivery_status='sent' ORDER BY user_id"""
         )).fetchall()

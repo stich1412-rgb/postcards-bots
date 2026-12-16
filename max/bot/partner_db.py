@@ -7,7 +7,7 @@ from .partner_raffle import RAFFLE_START, RAFFLE_END
 
 class PartnerDatabaseMixin:
     async def has_partner_access(self, user_id: int) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             'SELECT 1 FROM partner_access WHERE user_id=?', (user_id,)
         )).fetchone()
         return row is not None
@@ -143,7 +143,7 @@ class PartnerDatabaseMixin:
                 raise
 
     async def pending_partner_daily_bonus_notifications(self) -> list[dict]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             """SELECT b.partner_id,b.bonus_date,b.attracted_7d,b.amount,u.balance
                  FROM partner_daily_generation_bonuses b
                  JOIN users u ON u.user_id=b.partner_id
@@ -425,7 +425,7 @@ class PartnerDatabaseMixin:
             await self._db().commit()
 
     async def partner_link_session(self, user_id: int) -> bool:
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             'SELECT 1 FROM partner_link_sessions WHERE user_id=? AND created_at>?',
             (user_id, int(time.time()) - 900),
         )).fetchone() is not None

@@ -50,7 +50,7 @@ class MarketingPreferencesMixin:
                 raise
 
     async def marketing_allowed(self, user_id: int) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             'SELECT 1 FROM marketing_opt_outs WHERE user_id=?', (user_id,),
         )).fetchone()
         return row is None

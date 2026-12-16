@@ -82,7 +82,7 @@ def music_bonus_buttons(callback: str = MUSIC_BONUS_CALLBACK):
 
 class SubscriptionRewardDatabaseMixin:
     async def subscription_reward_claimed(self, user_id: int, channel_id: int) -> bool:
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             "SELECT 1 FROM channel_subscription_rewards WHERE user_id=? AND channel_id=?",
             (user_id, channel_id),
         )).fetchone() is not None

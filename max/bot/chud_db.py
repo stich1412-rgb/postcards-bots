@@ -41,7 +41,7 @@ class ChudDatabaseMixin:
         )).fetchall()
 
     async def chud_snapshot_complete(self) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT value FROM chud_offer_meta WHERE key='snapshot_completed_at'"
         )).fetchone()
         return row is not None
@@ -83,7 +83,7 @@ class ChudDatabaseMixin:
                 raise
 
     async def chud_recipient(self, user_id: int):
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             'SELECT * FROM chud_offer_recipients WHERE user_id=?', (user_id,)
         )).fetchone()
 
@@ -99,7 +99,7 @@ class ChudDatabaseMixin:
             await self._db().commit()
 
     async def chud_pending_ids(self) -> list[int]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             "SELECT user_id FROM chud_offer_recipients WHERE delivery_status='pending' ORDER BY user_id"
         )).fetchall()
         return [int(row['user_id']) for row in rows]
@@ -184,7 +184,7 @@ class ChudDatabaseMixin:
                 raise
 
     async def chud_refresh_ids(self) -> list[int]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             """SELECT user_id FROM chud_offer_recipients
                WHERE delivery_status='sent' AND historical_member=0 AND baseline_member=0
                ORDER BY user_id"""

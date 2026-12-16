@@ -705,6 +705,12 @@ class Database(
         # queries. Until such a connection exists both names mean the main one.
         self._inbox_lock = self._lock
         self.inbox_conn = None
+        # Generation bookkeeping (job journal, output reviews, uncertain marks)
+        # and standalone reads get lanes of their own in the same way.
+        self._gen_lock = self._lock
+        self.gen_conn = None
+        self.read_conns: list = []
+        self._read_index = 0
         self.hour_subscription_offer_wakeup = asyncio.Event()
         self.referral_notification_wakeup = asyncio.Event()
         self._pending_webhook_claim: dict[str, Any] | None = None
@@ -1026,18 +1032,18 @@ class Database(
 
     async def save_generation_job(self, generation_id: str, payload: str) -> None:
         """Remember the inputs of a running image job until it reaches an outcome."""
-        async with self._lock:
-            await self._db().execute(
+        async with self._gen_lock:
+            await self._gen_db().execute(
                 """INSERT OR IGNORE INTO generation_jobs(generation_id,payload,attempts,created_at)
                    VALUES (?,?,0,?)""", (generation_id, payload, int(time.time())),
             )
-            await self._db().commit()
+            await self._gen_db().commit()
 
     async def delete_generation_job(self, generation_id: str) -> None:
-        async with self._lock:
-            await self._db().execute(
+        async with self._gen_lock:
+            await self._gen_db().execute(
                 "DELETE FROM generation_jobs WHERE generation_id=?", (generation_id,))
-            await self._db().commit()
+            await self._gen_db().commit()
 
     async def claim_resumable_generation_jobs(self, max_age: int = 6 * 3600) -> None:
         """Pick image jobs that a crash interrupted and that may run once more.
@@ -1113,6 +1119,27 @@ class Database(
         jobs, self._resumable_generation_jobs = self._resumable_generation_jobs, []
         return jobs
 
+    def _gen_db(self):
+        """Connection for generation bookkeeping; the main one without a separate lane."""
+        return self.gen_conn if self.gen_conn is not None else self._db()
+
+    def _read_db(self):
+        """Read-only connection for standalone SELECTs, taken in turn; else the main one.
+
+        Only methods that never run inside a transaction of the main
+        connection use it, so they always read committed data.
+        """
+        connections = self.read_conns
+        if not connections:
+            return self._db()
+        self._read_index = (self._read_index + 1) % len(connections)
+        connection = connections[self._read_index]
+        raw = getattr(connection, 'connection', None)
+        if getattr(connection, '_reconnect_factory', None) is None and (
+                getattr(raw, 'closed', False) or getattr(raw, 'broken', False)):
+            return self._db()
+        return connection
+
     def _inbox_db(self):
         """Connection for the webhook inbox; the main one when there is no separate lane."""
         return self.inbox_conn if self.inbox_conn is not None else self._db()
@@ -1124,6 +1151,12 @@ class Database(
                 await inbox_conn.close()
             except Exception:
                 pass
+        for extra in [getattr(self, 'gen_conn', None), *getattr(self, 'read_conns', [])]:
+            if extra is not None:
+                try:
+                    await extra.close()
+                except Exception:
+                    pass
         report_conn = getattr(self, 'report_conn', None)
         if report_conn is not None:
             try:
@@ -1696,7 +1729,7 @@ class Database(
                 raise
 
     async def next_photo_dislike_notification_at(self) -> int | None:
-        row = await (await self._db().execute("""
+        row = await (await self._read_db().execute("""
             SELECT MIN(CASE WHEN created_at+15 > last_attempt_at+300
                             THEN created_at+15 ELSE last_attempt_at+300 END)
             FROM photo_dislike_claims
@@ -1847,7 +1880,7 @@ class Database(
 
     async def get_user(self, user_id: int) -> Any | None:
         return await (
-            await self._db().execute("SELECT * FROM users WHERE user_id=?", (user_id,))
+            await self._read_db().execute("SELECT * FROM users WHERE user_id=?", (user_id,))
         ).fetchone()
 
     async def reserve_toast(self, user_id: int, day: str, limit: int) -> int | None:
@@ -1959,7 +1992,7 @@ class Database(
 
     async def group_photo_urls(self, user_id: int) -> list[str]:
         rows = await (
-            await self._db().execute(
+            await self._read_db().execute(
                 "SELECT photo_url FROM group_photo_inputs WHERE user_id=? ORDER BY position",
                 (user_id,),
             )
@@ -2210,7 +2243,7 @@ class Database(
 
     async def has_processing_generation(self, user_id: int) -> bool:
         row = await (
-            await self._db().execute(
+            await self._read_db().execute(
                 "SELECT 1 FROM generations WHERE user_id=? AND status='processing' LIMIT 1",
                 (user_id,),
             )
@@ -2287,7 +2320,7 @@ class Database(
                 raise
 
     async def next_video_dispatch_retry_at(self, now: int) -> int | None:
-        row = await (await self._db().execute("""
+        row = await (await self._read_db().execute("""
             SELECT MIN(g.next_attempt_at)
             FROM video_generations v JOIN animation_gifts g ON g.video_id=v.video_id
             WHERE v.status IN ('queued','processing') AND g.next_attempt_at>?
@@ -2297,7 +2330,7 @@ class Database(
         return row[0]
 
     async def pending_video_generations(self, limit: int = 6000) -> list[dict]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             """SELECT video_id,user_id,duration,resolution,audio,cost,photo_url,prompt,
                       provider_task_id,submission_started_at,created_at,
                       EXISTS(SELECT 1 FROM animation_gift_attempts g WHERE g.video_id=video_generations.video_id) AS is_animation_gift
@@ -2313,7 +2346,7 @@ class Database(
         return [dict(row) for row in rows]
 
     async def has_processing_video_generation(self, user_id: int) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             """SELECT 1 FROM video_generations
                 WHERE user_id=? AND status IN ('queued','processing') LIMIT 1""",
             (user_id,),
@@ -2479,7 +2512,7 @@ class Database(
                 raise
 
     async def video_queue_position(self, video_id: str) -> int | None:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             """SELECT COUNT(*) AS position
                  FROM video_generations current
                  JOIN video_generations queued
@@ -2634,7 +2667,7 @@ class Database(
 
     async def free_result_reminder_eligible(self, user_id: int) -> bool:
         row = await (
-            await self._db().execute(
+            await self._read_db().execute(
                 """SELECT 1
                      FROM users u
                     WHERE u.user_id=? AND u.balance=0
@@ -2699,7 +2732,7 @@ class Database(
 
     async def subscribed_user_ids(self) -> list[int]:
         rows = await (
-            await self._db().execute(
+            await self._read_db().execute(
                 "SELECT user_id FROM users WHERE subscribed_at IS NOT NULL ORDER BY user_id"
             )
         ).fetchall()
@@ -2814,7 +2847,7 @@ class Database(
         ]
 
     async def cached_asset_token(self, asset_key: str) -> str | None:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             'SELECT token FROM max_asset_cache WHERE asset_key=?', (asset_key,)
         )).fetchone()
         return str(row['token']) if row else None
@@ -2830,7 +2863,7 @@ class Database(
             await self._db().commit()
 
     async def last_menu_message_id(self, user_id: int) -> str | None:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             'SELECT message_id FROM user_menu_messages WHERE user_id=?', (user_id,)
         )).fetchone()
         return str(row['message_id']) if row else None
@@ -2858,7 +2891,7 @@ class Database(
             await self._db().commit()
 
     async def is_message_protected(self, message_id: str, user_id: int) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             """SELECT 1 FROM protected_messages WHERE message_id=? AND user_id=? LIMIT 1""",
             (message_id, user_id),
         )).fetchone()
@@ -3118,7 +3151,7 @@ class Database(
         self,
     ) -> tuple[dict[str, int], list[dict[str, int]]]:
         """Successful purchases overall and by exact historical package."""
-        overall = await (await self._db().execute(
+        overall = await (await self._read_db().execute(
             """WITH ranked AS (
                    SELECT user_id,
                           ROW_NUMBER() OVER (
@@ -3133,7 +3166,7 @@ class Database(
                           AS repeat_orders
                FROM ranked"""
         )).fetchone()
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             """WITH ranked AS (
                    SELECT user_id,generations,amount_kopecks,
                           ROW_NUMBER() OVER (
@@ -3316,7 +3349,7 @@ class Database(
                 raise
 
     async def purchase_session(self, user_id: int) -> aiosqlite.Row | None:
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             "SELECT * FROM purchase_sessions WHERE user_id=? AND accepted_at>?",
             (user_id, int(time.time()) - 3600),
         )).fetchone()
@@ -3345,7 +3378,7 @@ class Database(
             await db.commit()
 
     async def due_purchase_email_fallbacks(self) -> list:
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             """SELECT f.* FROM purchase_email_fallbacks f
             JOIN purchase_sessions s ON s.user_id=f.user_id AND s.accepted_at=f.accepted_at
             WHERE f.due_at<=? AND s.accepted_at>? ORDER BY f.due_at LIMIT 50""",
@@ -3353,7 +3386,7 @@ class Database(
         )).fetchall()
 
     async def saved_receipt_email(self, user_id: int) -> str | None:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT receipt_email FROM users WHERE user_id=?", (user_id,)
         )).fetchone()
         if row is None or not row['receipt_email']:
@@ -3451,7 +3484,7 @@ class Database(
                 raise
 
     async def payment_order(self, order_id: str) -> aiosqlite.Row | None:
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             "SELECT * FROM payments WHERE order_id=?", (order_id,)
         )).fetchone()
 
@@ -3470,12 +3503,12 @@ class Database(
         return row
 
     async def payment_order_by_provider_id(self, payment_id: str) -> aiosqlite.Row | None:
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             "SELECT * FROM payments WHERE payment_id=?", (payment_id,)
         )).fetchone()
 
     async def has_successful_payment(self, user_id: int) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT 1 FROM payments WHERE user_id=? AND credited_at IS NOT NULL LIMIT 1",
             (user_id,),
         )).fetchone()
@@ -3614,7 +3647,7 @@ class Database(
 
     async def payments_to_reconcile(self) -> list[aiosqlite.Row]:
         now = int(time.time())
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             """SELECT * FROM payments WHERE
                (status IN ('creating','pending','waiting_for_capture') OR
                 (status='succeeded' AND receipt_status='pending' AND receipt_alerted_at IS NULL))
@@ -3748,7 +3781,7 @@ class Database(
                 raise
 
     async def next_referral_notification_at(self) -> int | None:
-        row = await (await self._db().execute("""
+        row = await (await self._read_db().execute("""
             SELECT MIN(next_attempt_at) FROM referral_bonus_notifications
             WHERE status='pending'
         """)).fetchone()
@@ -4011,6 +4044,50 @@ class PostgresDatabase(Database):
                 self._inbox_lock = self._lock
                 log.warning(
                     'Inbox connection unavailable, using the main one: %s', type(exc).__name__)
+        if os.getenv('DB_GENERATION_CONNECTION', '1').strip() != '0':
+            async def generation_connection_factory():
+                return await psycopg.AsyncConnection.connect(
+                    self.dsn, autocommit=True, row_factory=compatible_row, connect_timeout=10,
+                    application_name='bot-generations',
+                )
+            try:
+                self.gen_conn = PgCompatConnection(
+                    await generation_connection_factory(),
+                    reconnect_factory=generation_connection_factory)
+                self._gen_lock = TimedLock()
+                log.info('Generation bookkeeping uses its own database connection')
+            except Exception as exc:
+                self.gen_conn = None
+                self._gen_lock = self._lock
+                log.warning('Generation connection unavailable, using the main one: %s',
+                            type(exc).__name__)
+        try:
+            read_count = max(0, min(8, int(os.getenv('DB_READ_CONNECTIONS', '2'))))
+        except ValueError:
+            read_count = 2
+        if read_count:
+            async def read_connection_factory():
+                return await psycopg.AsyncConnection.connect(
+                    self.dsn, autocommit=True, row_factory=compatible_row, connect_timeout=10,
+                    application_name='bot-read',
+                    options='-c statement_timeout=30000 -c default_transaction_read_only=on',
+                )
+            try:
+                self.read_conns = [
+                    PgCompatConnection(await read_connection_factory(),
+                                       reconnect_factory=read_connection_factory)
+                    for _ in range(read_count)
+                ]
+                log.info('Standalone reads use %s read-only database connections', read_count)
+            except Exception as exc:
+                for connection in self.read_conns:
+                    try:
+                        await connection.close()
+                    except Exception:
+                        pass
+                self.read_conns = []
+                log.warning('Read connections unavailable, using the main one: %s',
+                            type(exc).__name__)
         manual_backfill_needed = False
         if initialize:
             column = await self.conn.execute(

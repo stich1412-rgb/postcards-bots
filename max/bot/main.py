@@ -298,6 +298,11 @@ async def _run_webhook(
             "database_locks_60s": sum(entry[2] for entry in recent),
             "database_lock_60s": (service.db._lock.snapshot()
                                   if hasattr(service.db._lock, "snapshot") else None),
+            "database_generation_lock_60s": (
+                service.db._gen_lock.snapshot()
+                if getattr(service.db, "_gen_lock", None) is not service.db._lock
+                and hasattr(getattr(service.db, "_gen_lock", None), "snapshot") else None),
+            "database_read_connections": len(getattr(service.db, "read_conns", [])),
             "database_inbox_lock_60s": (
                 service.db._inbox_lock.snapshot()
                 if getattr(service.db, "_inbox_lock", None) is not service.db._lock

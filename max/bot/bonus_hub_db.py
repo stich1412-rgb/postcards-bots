@@ -51,7 +51,7 @@ class BonusHubDatabaseMixin:
     ) -> str:
         if channel_code not in BONUS_HUB_CHANNELS:
             raise ValueError("Unknown bonus channel")
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT status FROM bonus_hub_offers WHERE user_id=? AND channel_code=?",
             (user_id, channel_code),
         )).fetchone()
