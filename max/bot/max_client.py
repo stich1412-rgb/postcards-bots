@@ -22,6 +22,7 @@ import aiohttp
 
 from .webhook_runtime import record_callback_reply
 from .media_download import download_file
+from .update_stats import note_api
 
 
 log = logging.getLogger(__name__)
@@ -269,7 +270,9 @@ class MaxClient:
         headers = {"Authorization": self.token}
         attempt = 0
         while True:
+            _slot_started = time.monotonic()
             await self._wait_for_request_slot(dialog_id)
+            _slot_wait = time.monotonic() - _slot_started
             guard = _marketing_guard.get()
             if guard is not None and method.upper() == 'POST' and path == '/messages':
                 recipient = dict(params or {}).get('user_id')
@@ -281,6 +284,7 @@ class MaxClient:
             if path == '/answers':
                 route += ':menu' if isinstance(json, dict) and 'message' in json else ':ack'
             self._note_navigation_request(method.upper() + ' ' + route)
+            _http_started = time.monotonic()
             try:
                 async with self.session.request(
                     method,
@@ -306,10 +310,12 @@ class MaxClient:
                         response.headers.get("Retry-After")
                     )
             except (aiohttp.ClientError, asyncio.TimeoutError):
+                note_api(method.upper() + ' ' + route, _slot_wait, time.monotonic() - _http_started)
                 if method.upper() == 'POST' and path in {'/messages', '/answers'}:
                     # An accepted send may lose its response. Do not replay it.
                     raise MaxDeliveryUncertainError() from None
                 raise
+            note_api(method.upper() + ' ' + route, _slot_wait, time.monotonic() - _http_started)
 
             if status == 429 and self._limiter_url:
                 cooldown_payload: dict[str, Any] = {
