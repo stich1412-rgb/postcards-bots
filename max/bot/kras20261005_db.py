@@ -31,7 +31,7 @@ ON kras_20261005_recipients(delivery_status,user_id);
 
 class Kras20261005DatabaseMixin:
     async def kras20261005_snapshot_complete(self) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT 1 FROM kras_20261005_meta WHERE key='snapshot_completed_at'"
         )).fetchone()
         return row is not None
@@ -86,7 +86,7 @@ class Kras20261005DatabaseMixin:
                 raise
 
     async def kras20261005_recipient(self, user_id: int):
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             'SELECT * FROM kras_20261005_recipients WHERE user_id=?', (user_id,)
         )).fetchone()
 
@@ -101,7 +101,7 @@ class Kras20261005DatabaseMixin:
             await self._db().commit()
 
     async def kras20261005_pending_ids(self) -> list[int]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             "SELECT user_id FROM kras_20261005_recipients WHERE delivery_status='pending' ORDER BY user_id"
         )).fetchall()
         return [int(row['user_id']) for row in rows]

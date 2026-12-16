@@ -58,7 +58,7 @@ class UgolokDatabaseMixin:
         )).fetchall()
 
     async def ugolok_snapshot_complete(self) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT value FROM ugolok_offer_meta WHERE key='snapshot_completed_at'"
         )).fetchone()
         return row is not None
@@ -100,7 +100,7 @@ class UgolokDatabaseMixin:
                 raise
 
     async def ugolok_recipient(self, user_id: int):
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             'SELECT * FROM ugolok_offer_recipients WHERE user_id=?', (user_id,)
         )).fetchone()
 
@@ -115,7 +115,7 @@ class UgolokDatabaseMixin:
             await self._db().commit()
 
     async def ugolok_pending_ids(self) -> list[int]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             "SELECT user_id FROM ugolok_offer_recipients WHERE delivery_status='pending' ORDER BY user_id"
         )).fetchall()
         return [int(row['user_id']) for row in rows]
@@ -200,7 +200,7 @@ class UgolokDatabaseMixin:
                 raise
 
     async def ugolok_refresh_ids(self) -> list[int]:
-        rows = await (await self._db().execute(
+        rows = await (await self._read_db().execute(
             """SELECT user_id FROM ugolok_offer_recipients
                WHERE delivery_status='sent' AND historical_member=0 AND baseline_member=0
                ORDER BY user_id"""

@@ -51,7 +51,7 @@ class ReminderTrackingMixin:
         await self._db().commit()
 
     async def analytics_milestone(self, name: str) -> int:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             'SELECT started_at FROM analytics_milestones WHERE name=?', (name,),
         )).fetchone()
         return int(row['started_at'])

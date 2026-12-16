@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS oct08_subscription_bonus_claims (
 
 class Oct08DatabaseMixin:
     async def oct08_bonus_claimed(self, user_id: int) -> bool:
-        row = await (await self._db().execute(
+        row = await (await self._read_db().execute(
             "SELECT 1 FROM oct08_subscription_bonus_claims WHERE user_id=?",
             (user_id,),
         )).fetchone()

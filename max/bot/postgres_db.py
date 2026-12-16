@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -10,6 +11,9 @@ from typing import Any
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
+
+
+SKIP_IDLE_COMMIT = os.getenv('DB_SKIP_IDLE_COMMIT', '1').strip() != '0'
 
 
 class CompatibleRow(dict):
@@ -111,6 +115,17 @@ class PgCompatConnection:
         if self._disconnected(self.connection):
             await self._repair(self.connection)
             raise psycopg.OperationalError('Connection lost before commit confirmation')
+        if SKIP_IDLE_COMMIT and self._transaction_connection is None:
+            # The connection is in autocommit mode: a statement outside BEGIN is
+            # already committed when execute() returns, and COMMIT would be one
+            # more round trip that does nothing. libpq knows the state locally.
+            try:
+                idle = (self.connection.info.transaction_status
+                        == psycopg.pq.TransactionStatus.IDLE)
+            except Exception:
+                idle = False
+            if idle:
+                return
         await self._perform(lambda current: current.commit())
         self._transaction_connection = None
 

@@ -89,7 +89,7 @@ class ChannelPostsDatabaseMixin:
     async def channel_post_stats(
         self, day_start: int, day_end: int
     ) -> dict[str, int]:
-        db = self._db()
+        db = self._read_db()
         visits = await (await db.execute(
             """SELECT COUNT(*) AS total, COUNT(DISTINCT user_id) AS unique_users,
                       SUM(CASE WHEN created_at>=? AND created_at<? THEN 1 ELSE 0 END) AS today
@@ -135,7 +135,7 @@ class ChannelPostsDatabaseMixin:
 
     async def get_channel_post(self, code: str) -> Any | None:
         return await (
-            await self._db().execute(
+            await self._read_db().execute(
                 "SELECT * FROM channel_posts WHERE code=?", (code,)
             )
         ).fetchone()
@@ -155,7 +155,7 @@ class ChannelPostsDatabaseMixin:
     ) -> list[Any]:
         owner_filter = '' if creator_id is None else ' AND creator_id=?'
         args = (limit, offset) if creator_id is None else (creator_id, limit, offset)
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             """SELECT code, description, scheduled_at FROM channel_posts
                WHERE status='draft' AND scheduled_at IS NOT NULL"""
             + owner_filter + ' ORDER BY scheduled_at, code LIMIT ? OFFSET ?', args,
@@ -176,7 +176,7 @@ class ChannelPostsDatabaseMixin:
             return cursor.rowcount == 1
 
     async def due_channel_posts(self, now: int) -> list[Any]:
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             """SELECT code, creator_id, scheduled_at FROM channel_posts
                WHERE status='draft' AND scheduled_at<=?
                  AND (schedule_retry_at IS NULL OR schedule_retry_at<=?)

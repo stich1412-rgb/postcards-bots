@@ -21,7 +21,7 @@ ON ideas_bonus_recipients(credited_at);
 
 class IdeasBonusDatabaseMixin:
     async def ideas_bonus_recipient(self, user_id: int):
-        return await (await self._db().execute(
+        return await (await self._read_db().execute(
             "SELECT baseline_member,credited_at FROM ideas_bonus_recipients WHERE user_id=?",
             (user_id,),
         )).fetchone()
