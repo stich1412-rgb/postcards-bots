@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import logging
+import os
 import json
 from pathlib import Path
 import time
@@ -77,7 +78,10 @@ class TimewebImages:
     def __init__(self, session, key):
         self.session = session
         self.key = key
-        self.slots = asyncio.Semaphore(24)
+        # No practical cap of our own: the image workers already bound the number
+        # of requests in flight, and a cap of 24 made requests wait inside the bot
+        # at traffic peaks while Timeweb itself was answering in 16 s.
+        self.slots = asyncio.Semaphore(int(os.getenv('TIMEWEB_IMAGE_SLOTS', '1000')))
         self.retry_after = 0.0
 
     async def generate(self, images, prompt, size, normalize, *, before_submit=None,
