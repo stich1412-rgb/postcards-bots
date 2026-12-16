@@ -37,6 +37,7 @@ from .reapi_text import ReAPIResponsesClient
 from .service import BotService
 from .webhook_guard import WebhookAdmissionGuard, guarded_kind
 from .webhook_runtime import InboxWakeup, WebhookTimings
+from . import update_stats
 from .webhook_backlog import webhook_backlog_context, should_check_supersession, navigation_reply_stats
 from .photo_input import photo_input_stats
 from .yandex_metrica import YandexMetricaClient
@@ -170,7 +171,7 @@ async def _webhook_worker(service, admission_guard, stop, wakeup, timings):
         # One successful claim can release more queued work for other users.
         wakeup.notify()
         try:
-            with timings.observe(item):
+            with timings.observe(item), update_stats.observe(item):
                 await _process_webhook_item(service, admission_guard, item)
         finally:
             # Completing the earlier event makes the same user's next event
@@ -198,6 +199,7 @@ async def _run_webhook(
         )
         for i in range(64)
     ]
+    workers.append(asyncio.create_task(update_stats.log_loop(), name="webhook-stats"))
 
     def record_webhook(success: bool, database_locked: bool = False) -> None:
         now = time.monotonic()
