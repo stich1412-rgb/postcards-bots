@@ -3873,6 +3873,69 @@ class Database(
                 await db.rollback()
                 raise
 
+    async def refund_stale_uncertain_images(
+        self, min_age: int, max_age: int = 24 * 3600, limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Close image generations whose outcome stayed unknown and return their cost.
+
+        A generation with an uncertainty marker is never retried, completed or
+        refunded by any other path, so without this it stays debited for good.
+        Once the marker is older than ``min_age`` the user is refunded exactly as
+        for a failed generation and the generation becomes terminal, which keeps
+        every later recovery path away from it. Markers older than ``max_age``
+        and generations already compensated by hand are left alone.
+        """
+        now = int(time.time())
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute("BEGIN IMMEDIATE")
+                rows = await (await db.execute(
+                    """SELECT g.generation_id,g.user_id,g.cost,g.used_free_bonus,
+                              g.used_manual_bonus,u.reason
+                         FROM generation_delivery_uncertain u
+                         JOIN generations g ON g.generation_id=u.generation_id
+                        WHERE u.kind='image' AND g.status='processing'
+                          AND u.created_at<=? AND u.created_at>=?
+                          AND NOT EXISTS(
+                              SELECT 1 FROM manual_generation_grants m
+                               WHERE m.grant_id='compensation-uncertain-' || g.generation_id)
+                        ORDER BY u.created_at LIMIT ?""",
+                    (now - int(min_age), now - int(max_age), max(1, int(limit))),
+                )).fetchall()
+                refunded: list[dict[str, Any]] = []
+                for row in rows:
+                    generation_id = str(row['generation_id'])
+                    reason = str(row['reason'] or '')
+                    closed = await db.execute(
+                        """UPDATE generations SET status='failed',error=?,completed_at=?
+                            WHERE generation_id=? AND status='processing'""",
+                        (('Outcome unknown; refunded automatically: ' + reason)[:500],
+                         now, generation_id),
+                    )
+                    if closed.rowcount != 1:
+                        continue
+                    await db.execute(
+                        """UPDATE users SET balance=balance+?,
+                           free_bonus_balance=free_bonus_balance+?,
+                           manual_bonus_balance=manual_bonus_balance+?,updated_at=?
+                           WHERE user_id=?""",
+                        (row['cost'], row['used_free_bonus'], row['used_manual_bonus'],
+                         now, row['user_id']),
+                    )
+                    await db.execute(
+                        "DELETE FROM generation_delivery_uncertain WHERE kind='image' AND generation_id=?",
+                        (generation_id,),
+                    )
+                    refunded.append({'generation_id': generation_id,
+                                     'user_id': int(row['user_id']),
+                                     'cost': int(row['cost']), 'reason': reason})
+                await db.commit()
+                return refunded
+            except BaseException:
+                await db.rollback()
+                raise
+
     async def payment_notifications(self) -> list[aiosqlite.Row]:
         async with self._lock:
             return await (await self._db().execute(
