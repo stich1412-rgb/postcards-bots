@@ -180,6 +180,8 @@ from .prompts_offer import (
 
 
 log = logging.getLogger(__name__)
+# Seconds before an image generation with an unknown outcome is refunded; 0 disables.
+UNCERTAIN_IMAGE_REFUND_AFTER = int(os.getenv('UNCERTAIN_IMAGE_REFUND_AFTER', '600'))
 BONUS_HUB_DETAILS = {
     'ugolok': (UGOLOK_CHANNEL_NAME, UGOLOK_CHANNEL_URL),
     'chud': (CHUD_CHANNEL_NAME, CHUD_CHANNEL_URL),
@@ -637,6 +639,56 @@ class BotService:
         )
         self._background_tasks.add(referral_task)
         referral_task.add_done_callback(self._background_tasks.discard)
+        if UNCERTAIN_IMAGE_REFUND_AFTER > 0:
+            uncertain_task = asyncio.create_task(
+                self._uncertain_image_refund_loop(), name="uncertain-image-refunds"
+            )
+            self._background_tasks.add(uncertain_task)
+            uncertain_task.add_done_callback(self._background_tasks.discard)
+
+    async def _uncertain_image_refund_loop(self) -> None:
+        """Refund image generations whose outcome stayed unknown for too long."""
+        while True:
+            await asyncio.sleep(60)
+            try:
+                refunded = await self.db.refund_stale_uncertain_images(
+                    UNCERTAIN_IMAGE_REFUND_AFTER)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Uncertain image refund pass failed")
+                continue
+            if not refunded:
+                continue
+            reasons: dict[str, int] = {}
+            for item in refunded:
+                reasons[item['reason']] = reasons.get(item['reason'], 0) + 1
+                log.warning("Uncertain image refunded automatically id=%s user=%s cost=%s reason=%s",
+                            item['generation_id'], item['user_id'], item['cost'], item['reason'])
+                try:
+                    await self.max.send_message(
+                        item['user_id'],
+                        "⚠️ Не удалось подтвердить, что открытка создана и доставлена. "
+                        "Генерация возвращена на ваш баланс — попробуйте снова.",
+                        main_menu_keyboard(),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("Could not notify user about automatic refund id=%s",
+                                  item['generation_id'])
+            summary = "\n".join(f"• {reason}: {count}" for reason, count in sorted(reasons.items()))
+            for admin_id in self.settings.admin_ids:
+                try:
+                    await self.max.send_message(
+                        admin_id,
+                        f"↩️ Автовозврат: {len(refunded)} генераций с неподтверждённым "
+                        f"исходом возвращены пользователям.\n{summary}",
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("Could not send automatic refund summary")
 
     async def _hour_subscription_offer_loop(self) -> None:
         await HourSubscriptionOffer(
@@ -1480,6 +1532,10 @@ class BotService:
         except Exception:
             # A saved receipt replays this state before interrupted-job refunds.
             log.exception("Could not record uncertain %s delivery %s in database", kind, generation_id)
+        if kind == 'image' and UNCERTAIN_IMAGE_REFUND_AFTER > 0:
+            # The automatic refund reports these in one summary message.
+            log.warning("Uncertain image outcome id=%s reason=%s", generation_id, reason)
+            return
         self._report_generation_accounting_issue(f'{kind}: доставка не подтверждена', generation_id)
 
     async def _submit_video_once(self, job: VideoGenerationJob) -> str:

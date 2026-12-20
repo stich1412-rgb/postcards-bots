@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import re
 import secrets
 import time
@@ -14,11 +15,14 @@ from urllib.parse import quote
 import aiohttp
 from aiohttp import web
 
-PIXEL_ID = '3805332'
+PIXEL_ID = os.getenv('VK_ADS_PIXEL_ID', '3830472')
 GOAL = 'purchase'
 TRACKER = 'https://top-fwz1.mail.ru/tracker'
 BOT_URL = 'https://max.ru/se14274224_1_bot?start=vk_'
-ORIGINS = frozenset({'https://artizone.site', 'https://www.artizone.site'})
+ORIGINS = frozenset({
+    'https://otkrytkiai.click', 'https://www.otkrytkiai.click',
+    'https://artizone.site', 'https://www.artizone.site',
+})
 # Application retention, not a promise about the VK campaign attribution window.
 RETENTION = 90 * 86400
 CLICK_RE = re.compile(r'[A-Za-z0-9_-]{10,1024}\Z')
