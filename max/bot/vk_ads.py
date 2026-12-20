@@ -64,17 +64,37 @@ CREATE TABLE IF NOT EXISTS vk_start_events (
     updated_at INTEGER NOT NULL, error_type TEXT
 );
 CREATE INDEX IF NOT EXISTS vk_start_ready ON vk_start_events(state,next_at);
+CREATE TABLE IF NOT EXISTS vk_utm_catalog (
+    plan_id BIGINT NOT NULL, group_id BIGINT NOT NULL UNIQUE, banner_id BIGINT PRIMARY KEY,
+    utm_campaign TEXT NOT NULL, utm_content TEXT UNIQUE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS vk_visit_utm (
+    token TEXT PRIMARY KEY REFERENCES vk_ad_visits(token),
+    utm_source TEXT NOT NULL, utm_medium TEXT NOT NULL, utm_campaign TEXT NOT NULL,
+    utm_content TEXT NOT NULL, utm_term TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS vk_visit_utm_content ON vk_visit_utm(utm_content);
 '''
 
 
-async def create_visit(db, click: str, client_id: str = '', vk_userid: str = '') -> str:
+async def create_visit(db, click: str, client_id: str = '', vk_userid: str = '', *,
+                       utm=None, landing_id='') -> str:
+    fields = ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term')
+    tags = None
+    if isinstance(utm, dict):
+        values = tuple(utm.get(k, '') for k in fields)
+        if (all(isinstance(v, str) and re.fullmatch(r'[a-zA-Z0-9._~-]{0,160}', v) for v in values)
+                and values[0] == 'vk' and values[1] and values[2] and values[3]):
+            tags = values
+    local_only = (click == '' and not vk_userid and tags is not None
+                  and isinstance(landing_id, str) and USERID_RE.fullmatch(landing_id))
     if not isinstance(vk_userid, str) or (vk_userid and not USERID_RE.fullmatch(vk_userid)):
         raise ValueError('invalid_userid')
-    if not isinstance(click, str) or (not CLICK_RE.fullmatch(click) and not (click == '' and vk_userid)):
+    if not isinstance(click, str) or (not CLICK_RE.fullmatch(click) and not (click == '' and vk_userid) and not local_only):
         raise ValueError('invalid_click')
     if not isinstance(client_id, str) or (client_id and not CLIENT_RE.fullmatch(client_id)):
         raise ValueError('invalid_client')
-    digest = hashlib.sha256((click or 'userid:' + vk_userid).encode()).hexdigest()
+    digest = hashlib.sha256(('landing:' + landing_id if local_only else click or 'userid:' + vk_userid).encode()).hexdigest()
     now = int(time.time())
     async with db._lock:
         conn = db._db()
@@ -86,6 +106,12 @@ async def create_visit(db, click: str, client_id: str = '', vk_userid: str = '')
             row = await (await conn.execute('SELECT token,created_at FROM vk_ad_visits WHERE click_hash=?', (digest,))).fetchone()
             if row['created_at'] < now - RETENTION:
                 raise ValueError('expired_click')
+            if tags:
+                # The first valid tag set wins. Never attach a new label to an old bound visit.
+                await conn.execute('''INSERT OR IGNORE INTO vk_visit_utm
+                    (token,utm_source,utm_medium,utm_campaign,utm_content,utm_term)
+                    SELECT token,?,?,?,?,? FROM vk_ad_visits
+                    WHERE token=? AND bound_user_id IS NULL''', (*tags, row['token']))
             # A late Yandex client ID can fill the visit before the user starts MAX.
             if client_id:
                 await conn.execute('UPDATE vk_ad_visits SET metrica_client_id=? '
@@ -243,12 +269,13 @@ class VKAds:
                     return web.json_response({'error': 'too_large'}, status=413, headers=headers)
             import json
             data = json.loads(raw)
-            if not isinstance(data, dict) or set(data) - {'rb_clickid', 'metrica_client_id', 'vk_userid', 'source'}:
+            if not isinstance(data, dict) or set(data) - {'rb_clickid', 'metrica_client_id', 'vk_userid', 'source', 'utm', 'landing_id'}:
                 raise ValueError('invalid_request')
             if not data.get('rb_clickid') and data.get('source') != 'vk':
                 raise ValueError('missing_vk_source')
             token = await create_visit(self.db, data.get('rb_clickid', ''),
-                                       data.get('metrica_client_id', ''), data.get('vk_userid', ''))
+                                       data.get('metrica_client_id', ''), data.get('vk_userid', ''),
+                                       utm=data.get('utm'), landing_id=data.get('landing_id', ''))
         except (ValueError, TypeError, UnicodeError):
             return web.json_response({'error': 'invalid_request'}, status=400, headers=headers)
         return web.json_response({'start': 'vk_' + token, 'bot_url': BOT_URL + token}, headers=headers)
@@ -278,6 +305,12 @@ class VKAds:
                         identity = await (await conn.execute('SELECT vk_userid FROM vk_visit_identities WHERE token=?',
                                                               (event[key],))).fetchone()
                     event['vk_userid'] = identity['vk_userid'] if identity else ''
+                if not event['rb_clickid'] and not event.get('vk_userid'):
+                    # Local UTM attribution only. Never invent a VK identity or submit a fake event.
+                    await conn.execute(f"UPDATE {table} SET state='local_only',updated_at=? WHERE {key}=?",
+                                       (now, event[key]))
+                    await conn.commit()
+                    return True
             state, error, retry = 'uncertain', None, 0
             try:
                 url = tracker_url(event, goal)
