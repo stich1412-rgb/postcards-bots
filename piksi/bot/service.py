@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .music_channel_bonus import MUSIC_BONUS_CALLBACK, MUSIC_BONUS_CREATE_CALLBACK, check_music_channel_subscription
+from .music_channel_bonus import BONUS_CHANNELS, MUSIC_BONUS_CALLBACK, MUSIC_BONUS_CREATE_CALLBACK, check_music_channel_subscription
 
 import asyncio
 import hashlib
@@ -1794,7 +1794,7 @@ class BotService:
             notification = "Проверяю…" if payload in {
                 "check_subscription", "chud:check", "kras:check", "kras2:check",
                 "ugolok:check", "oct08:check", "ideas:check", MUSIC_BONUS_CALLBACK,
-            } or payload.startswith('bonus:check:') else "Готово"
+            } or payload.startswith('bonus:check:') or payload in BONUS_CHANNELS else "Готово"
             try:
                 await self.max.answer_callback(str(callback_id), notification, user_id=user_id)
             except Exception:
@@ -1821,8 +1821,8 @@ class BotService:
             await self._check_kras2_subscription(user_id)
         elif payload == 'oct08:check':
             await self._check_oct08_subscription(user_id)
-        elif payload == MUSIC_BONUS_CALLBACK:
-            await check_music_channel_subscription(self, user_id)
+        elif payload in BONUS_CHANNELS:
+            await check_music_channel_subscription(self, user_id, payload)
         elif payload == MUSIC_BONUS_CREATE_CALLBACK:
             await self._show_themes(user_id)
         elif payload == 'ideas:check':

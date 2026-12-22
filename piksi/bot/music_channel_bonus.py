@@ -12,6 +12,22 @@ MUSIC_CHANNEL_NAME = "МояПесня | Создать песню"
 MUSIC_CHANNEL_URL = "https://max.ru/join/fxmrSyTLkOQE8U-AkjnUPGOOofHO75P_-ItfrJ7ZOfQ"
 MUSIC_BONUS_CALLBACK = "music_bonus:check"
 MUSIC_BONUS_CREATE_CALLBACK = "music_bonus:create"
+MUSICAL_CARDS_CHANNEL_ID = -80539729031388
+MUSICAL_CARDS_CHANNEL_NAME = "Музыкальные открытки"
+MUSICAL_CARDS_CHANNEL_URL = "https://max.ru/join/OdrjnoWwlXtNwVzViCJheDQb2GSgB6D4WvdRh5xv3ow"
+MUSICAL_CARDS_BONUS_CALLBACK = "music_bonus:check:20261222"
+
+# Only registered campaigns may select a channel for a reward.
+# callback -> (channel id, channel name, join link, subscribe label, create label)
+BONUS_CHANNELS = {
+    MUSIC_BONUS_CALLBACK: (
+        MUSIC_CHANNEL_ID, MUSIC_CHANNEL_NAME, MUSIC_CHANNEL_URL, "📣 Подписаться", "🎨 Создать",
+    ),
+    MUSICAL_CARDS_BONUS_CALLBACK: (
+        MUSICAL_CARDS_CHANNEL_ID, MUSICAL_CARDS_CHANNEL_NAME, MUSICAL_CARDS_CHANNEL_URL,
+        "📣 Подписаться на канал", "🎨 Создать открытку",
+    ),
+}
 
 SUBSCRIPTION_REWARD_SCHEMA = """
 CREATE TABLE IF NOT EXISTS channel_subscription_rewards (
@@ -20,14 +36,21 @@ CREATE TABLE IF NOT EXISTS channel_subscription_rewards (
     credited_at INTEGER NOT NULL,
     PRIMARY KEY(user_id, channel_id)
 );
+CREATE TABLE IF NOT EXISTS channel_subscription_baseline (
+    user_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, channel_id)
+);
 """
 
 
-def music_bonus_buttons():
+def music_bonus_buttons(callback: str = MUSIC_BONUS_CALLBACK):
+    _, _, url, subscribe, create = BONUS_CHANNELS[callback]
     return keyboard([
-        [{"type": "link", "text": "📣 Подписаться", "url": MUSIC_CHANNEL_URL}],
-        [{"type": "callback", "text": "✅ Проверить подписку", "payload": MUSIC_BONUS_CALLBACK}],
-        [{"type": "callback", "text": "🎨 Создать", "payload": MUSIC_BONUS_CREATE_CALLBACK}],
+        [{"type": "link", "text": subscribe, "url": url}],
+        [{"type": "callback", "text": "✅ Проверить подписку", "payload": callback}],
+        [{"type": "callback", "text": create, "payload": MUSIC_BONUS_CREATE_CALLBACK}],
     ])
 
 
@@ -35,6 +58,13 @@ class SubscriptionRewardDatabaseMixin:
     async def subscription_reward_claimed(self, user_id: int, channel_id: int) -> bool:
         return await (await self._db().execute(
             "SELECT 1 FROM channel_subscription_rewards WHERE user_id=? AND channel_id=?",
+            (user_id, channel_id),
+        )).fetchone() is not None
+
+    async def subscription_baseline_member(self, user_id: int, channel_id: int) -> bool:
+        """True when the user was already in the channel before the campaign started."""
+        return await (await self._db().execute(
+            "SELECT 1 FROM channel_subscription_baseline WHERE user_id=? AND channel_id=?",
             (user_id, channel_id),
         )).fetchone() is not None
 
@@ -72,17 +102,27 @@ class SubscriptionRewardDatabaseMixin:
                 raise
 
 
-async def check_music_channel_subscription(service, user_id: int) -> None:
-    buttons = music_bonus_buttons()
-    if await service.db.subscription_reward_claimed(user_id, MUSIC_CHANNEL_ID):
+async def check_music_channel_subscription(service, user_id: int,
+                                           callback: str = MUSIC_BONUS_CALLBACK) -> None:
+    channel_id, channel_name, channel_url, _, _ = BONUS_CHANNELS[callback]
+    buttons = music_bonus_buttons(callback)
+    if await service.db.subscription_reward_claimed(user_id, channel_id):
         await service.max.send_message(
             user_id, "🎁 +1 генерация за подписку на этот канал уже начислена.", buttons,
         )
         return
+    if await service.db.subscription_baseline_member(user_id, channel_id):
+        await service.max.send_message(
+            user_id,
+            f"Вы уже были подписаны на канал [{channel_name}]({channel_url}) до начала акции, "
+            "а бонус начисляется только новым подписчикам. "
+            "Создать открытку можно прямо сейчас 👇", buttons,
+        )
+        return
     try:
-        members = await service.max.channel_members(MUSIC_CHANNEL_ID, [user_id])
+        members = await service.max.channel_members(channel_id, [user_id])
     except Exception:
-        log.exception("Music channel subscription check failed")
+        log.exception("Channel subscription check failed channel=%s", channel_id)
         await service.max.send_message(
             user_id, "Не удалось проверить подписку. Попробуйте ещё раз чуть позже.", buttons,
         )
@@ -90,11 +130,11 @@ async def check_music_channel_subscription(service, user_id: int) -> None:
     if user_id not in members:
         await service.max.send_message(
             user_id,
-            f"Подписка на канал [{MUSIC_CHANNEL_NAME}]({MUSIC_CHANNEL_URL}) пока не найдена. "
+            f"Подписка на канал [{channel_name}]({channel_url}) пока не найдена. "
             "Подпишитесь и нажмите «✅ Проверить подписку» ещё раз.", buttons,
         )
         return
-    result, balance = await service.db.claim_subscription_reward(user_id, MUSIC_CHANNEL_ID)
+    result, balance = await service.db.claim_subscription_reward(user_id, channel_id)
     if result == "credited":
         text = "🎉 **Подписка подтверждена!**\n\nВам начислена **+1 генерация**. " + f"Ваш баланс: **{balance}**."
     elif result == "already":
