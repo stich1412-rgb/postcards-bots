@@ -357,6 +357,22 @@ class MaxClient:
             if member.get("user_id") is not None
         }
 
+    async def channel_member_join_time(self, chat_id: int, user_id: int) -> int | None:
+        """Unix seconds when the user joined; 0 if MAX omits it; None if not a member."""
+        payload = await self._request(
+            "GET",
+            f"/chats/{chat_id}/members",
+            params=[("user_ids", str(user_id))],
+        )
+        for member in payload.get("members", []):
+            if member.get("user_id") is not None and int(member["user_id"]) == user_id:
+                joined = member.get("join_time")
+                if isinstance(joined, (int, float)) and joined > 0:
+                    # MAX reports milliseconds.
+                    return int(joined / 1000) if joined > 10_000_000_000 else int(joined)
+                return 0
+        return None
+
     async def get_updates(self, marker: int | None) -> dict[str, Any]:
         params: dict[str, Any] = {
             "limit": 100,
