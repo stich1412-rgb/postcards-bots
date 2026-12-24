@@ -88,6 +88,9 @@ class TimewebImages:
                        endpoint=None, key=None, model=None, provider='timeweb',
                        job_id=None, category=None):
         start = time.monotonic()
+        if provider == 'timeweb' and (not Path('/app/data/allow-timeweb-images-20261216').is_file()
+                or start < getattr(self, '_tw_open_until', 0)):
+            raise PrimaryUnavailable('image circuit open; routing to reAPI')
         model = model or self.MODEL
         headers = {'Authorization': 'Bearer ' + (key or self.key)}
         options = dict(model=model, prompt=prompt, size=size, quality='low',
@@ -111,7 +114,7 @@ class TimewebImages:
             headers['Host'] = 'api.openai.com'
         url = endpoint(resource) if endpoint else self.ENDPOINT + resource
         async with self.slots:
-            if provider == 'timeweb' and time.monotonic() < self.retry_after:
+            if provider == 'timeweb' and time.monotonic() < max(self.retry_after, getattr(self, '_tw_open_until', 0)):
                 raise PrimaryUnavailable('Timeweb image rate limit cooldown')
             if before_submit is not None:
                 await before_submit()
@@ -121,6 +124,14 @@ class TimewebImages:
                     timeout=aiohttp.ClientTimeout(total=300), **request,
                 ) as response:
                     status = response.status
+                    if provider == 'timeweb' and status == 500:
+                        now = time.monotonic()
+                        recent = [t for t in getattr(self, '_tw_failures', []) if t > now - 60]
+                        self._tw_failures = recent + [now]
+                        if len(self._tw_failures) >= 3:
+                            self._tw_open_until = now + 900
+                            self._tw_failures = []
+                            logging.getLogger(__name__).error('Timeweb image circuit open for 900s after HTTP 500 burst')
                     if status in self.RESERVE_STATUSES:
                         if provider == 'timeweb' and status == 429:
                             try:

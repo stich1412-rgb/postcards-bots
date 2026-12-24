@@ -149,6 +149,7 @@ class ReAPIImagesClient:
         self.jobs = jobs
         self.fallback = None
         self.timeweb = None
+        self.reapi_only = False
         self._api_key = api_key
         self.session = session
         self.store = store
@@ -400,7 +401,7 @@ class ReAPIImagesClient:
                 raise ReAPIImageError("Image actions require PNG, JPEG or WebP references")
             if sum(len(image) for image, _mime in images) > 11_000_000:
                 raise ReAPIImageError("Image references exceed the 11 MB limit")
-        use_timeweb = (self.timeweb is not None and model == "gpt-image-2.5-sunburst-official"
+        use_timeweb = (not self.reapi_only and self.timeweb is not None and model == "gpt-image-2.5-sunburst-official"
                        and quality == "low" and not (record and record.get("provider_task_id"))
                        and ctx is not None and ctx.kind in {"image", "draft"}
                        and not (self.fallback and self.fallback.has_attempt()))
@@ -465,7 +466,7 @@ class ReAPIImagesClient:
             if urls:
                 payload["image_urls"] = urls
             if self.fallback and self.fallback.has_attempt():
-                return await self.fallback.run(images, prompt, aspect_ratio, "resume")
+                raise ImageSubmissionUncertain("Previous provider attempt requires review; no replay")
             async with asyncio.timeout(self.max_wait):
                 if task_id is None:
                     if durable:
@@ -525,9 +526,6 @@ class ReAPIImagesClient:
                 ):
                     raise failure from None
                 raise ImageSubmissionUncertain(str(failure)) from None
-            if (self.fallback and (reapi_allows_openai(failure) if use_timeweb
-                                   else self.fallback.eligible(failure))):
-                return await self.fallback.run(images, prompt, aspect_ratio, failure, primary_task_id=task_id)
             raise failure from None
         finally:
             if not durable or (self.jobs.get(job_id) or {}).get('phase') in {'ready','done','failed'}:

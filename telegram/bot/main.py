@@ -15,6 +15,7 @@ from contextlib import suppress
 import aiohttp
 from aiohttp import web
 
+from . import banka
 from .config import Settings, load_settings
 from .vk_ads import VKAds
 from .content_safety import ContentSafetyClient
@@ -159,9 +160,12 @@ async def _serve_http(
             "status": "ok",
 
             "image_primary": ({"provider": "timeweb", "model": TimewebImages.MODEL,
-                               "quality": "low", "reserve": ["reapi", "openai"],
+                               "quality": "low", "reserve": ["reapi"],
                                "size": "1008x1008"}
-                              if getattr(service.images, "timeweb", None) else None),
+                              if getattr(service.images, "timeweb", None) else
+                              {"provider": "reapi", "model": service.images.model,
+                               "quality": service.images.quality, "reserve": []}
+                              if getattr(service.images, "reapi_only", False) else None),
             "release": "tg-max-sync-20261120",
             "image_model": service.images.model,
             "image_quality": service.images.quality,
@@ -240,6 +244,19 @@ async def _serve_http(
         record_webhook(True)
         return web.json_response({"ok": True})
 
+    async def banka_webhook(request: web.Request) -> web.Response:
+        if service.payments is None:
+            raise web.HTTPServiceUnavailable()
+        try:
+            event = banka.verify_event(await request.read(), request.headers.get('X-Webhook-Signature', ''))
+            await service.payments.handle_banka_event(*event)
+        except (ValueError, TypeError):
+            raise web.HTTPBadRequest() from None
+        except Exception:
+            log.warning('BANKA webhook unavailable, awaiting provider retry')
+            raise web.HTTPServiceUnavailable() from None
+        return web.json_response({'ok': True})
+
     async def payment_webhook(request: web.Request) -> web.Response:
         if service.payments is None:
             raise web.HTTPServiceUnavailable()
@@ -263,6 +280,7 @@ async def _serve_http(
     if settings.mode == "webhook":
         app.router.add_post(settings.webhook_path, webhook_handler)
     app.router.add_post('/yookassa/webhook', payment_webhook)
+    app.router.add_post('/banka/webhook', banka_webhook)
     service.vk_ads.add_routes(app)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -372,7 +390,12 @@ async def async_main() -> None:
         image_client, content_safety, video_client = build_ai_clients(settings, session)
         image_client.fallback = OpenAIImageFallback(db, settings.openai_api_key, session, image_client._normalize_output)
         await image_client.fallback.initialize()
-        image_client.timeweb = TimewebImages.configured(session)
+        import os
+        image_client.reapi_only = os.getenv("TG_REAPI_IMAGES_ONLY") == "1"
+        if not image_client.reapi_only:
+            image_client.timeweb = TimewebImages.configured(session)
+            if image_client.timeweb is None:
+                image_client.reapi_only = True
         metrica_client = (
             YandexMetricaClient(
                 settings.metrica_counter_id,
