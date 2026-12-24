@@ -90,7 +90,6 @@ from .partners import (
     PartnerProgram,
     PARTNER_PROGRAM_PAYLOAD,
     partner_code,
-    partner_recruit_code,
     safe as markdown_safe,
 )
 from .chud_offer import CHUD_CHANNEL_NAME, CHUD_CHANNEL_URL, chud_offer_keyboard
@@ -825,15 +824,7 @@ class BotService:
         if not isinstance(payload, str):
             return False
         value = payload.strip().lower()
-        code = partner_recruit_code(value)
-        if value != PARTNER_PROGRAM_PAYLOAD and code is None:
-            return False
-        if code is not None:
-            # Attach before overview creates the partner's first promotion link.
-            # The existing first-recruiter/active-partner protections stay intact.
-            await self.db.record_partner_recruit_visit(event_key, user_id, code)
-        status = await self.db.open_partner_link_access(user_id, code)
-        if status not in {'created', 'existing'}:
+        if value != PARTNER_PROGRAM_PAYLOAD or not await self.db.has_partner_access(user_id):
             return False
         if (previous and previous[1] == other + ':partner:' + value
                 and now - previous[0] < 3.0):
