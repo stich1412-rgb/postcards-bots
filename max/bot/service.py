@@ -3286,10 +3286,10 @@ class BotService:
                 self._recent_start_sends.pop(user_id, None)
             self._recent_partner_starts.pop(user_id, None)
             return False
-        if code is None and not await self.db.has_partner_access(user_id):
-            # The public link no longer opens the programme: access is given by an
-            # administrator (/open) or by a partner's invitation link. Anyone else
-            # gets the ordinary start, also on MAX's paired second start event.
+        if not await self.db.has_partner_access(user_id):
+            # Neither the public link nor a partner's invitation link opens the
+            # programme any more: access is given only by an administrator (/open).
+            # Anyone else gets the ordinary start, also on MAX's paired second event.
             if previous and previous[1].endswith('_partner'):
                 self._recent_start_sends.pop(user_id, None)
             self._recent_partner_starts.pop(user_id, None)
