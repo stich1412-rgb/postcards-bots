@@ -194,6 +194,8 @@ BONUS_HUB_DETAILS = {
 }
 # Channels outside the configured main channels carry their own chat id.
 BONUS_HUB_CHAT_IDS = {'ideas': PROMPTS_CHANNEL_ID, 'songs': SONGS_WITH_SOUL_CHANNEL_ID}
+# A start by the public partner link within this time of signing up is a newcomer's start.
+NEWCOMER_START_SECONDS = 60
 REFERRAL_RE = re.compile(r"^ref_(\d+)$")
 DIRECT_RE = re.compile(r"^(?:yd|direct)_(\d{1,32})$", re.IGNORECASE)
 SITE_RE = re.compile(r"^site_(\d{1,32})$", re.IGNORECASE)
@@ -1933,7 +1935,8 @@ class BotService:
         if (code := partner_recruit_code(payload)) is not None:
             await self.db.record_partner_recruit_visit(event_key, user_id, code)
         await self.db.cancel_partner_link_session(user_id)
-        if await self._start_partner_program(user_id, payload, source="bot_started"):
+        if await self._start_partner_program(
+                user_id, payload, source="bot_started", new_user=new_user):
             return
         if post_code is not None:
             await self._start_channel_post_recreation(
@@ -2030,7 +2033,8 @@ class BotService:
             if (code := partner_recruit_code(payload)) is not None:
                 await self.db.record_partner_recruit_visit(event_key, user_id, code)
             await self.db.cancel_partner_link_session(user_id)
-            if await self._start_partner_program(user_id, payload, source="message_created"):
+            if await self._start_partner_program(
+                    user_id, payload, source="message_created", new_user=new_user):
                 return
             if post_code is not None:
                 await self._start_channel_post_recreation(
@@ -3260,8 +3264,14 @@ class BotService:
                 # turn a successful navigation into a webhook retry.
                 log.exception("Could not save latest menu message for user %s", user_id)
 
+    async def _signed_up_just_now(self, user_id: int) -> bool:
+        """MAX may deliver one start twice; the second delivery finds the user already saved."""
+        user = await self.db.get_user(user_id)
+        created = int(user['created_at'] or 0) if user is not None else 0
+        return not created or time.time() - created < NEWCOMER_START_SECONDS
+
     async def _start_partner_program(
-        self, user_id: int, payload: str | None, *, source: str,
+        self, user_id: int, payload: str | None, *, source: str, new_user: bool = False,
     ) -> bool:
         """Route partner deep links, including MAX's paired payload-less /start."""
         now = time.monotonic()
@@ -3282,6 +3292,13 @@ class BotService:
         code = partner_recruit_code(value)
         if value != PARTNER_PROGRAM_PAYLOAD and code is None:
             # A different explicit start must not be swallowed by welcome pairing.
+            if previous and previous[1].endswith('_partner'):
+                self._recent_start_sends.pop(user_id, None)
+            self._recent_partner_starts.pop(user_id, None)
+            return False
+        if value == PARTNER_PROGRAM_PAYLOAD and (new_user or await self._signed_up_just_now(user_id)):
+            # The public link opens the cabinet only for someone who already uses the bot.
+            # A newcomer gets the ordinary welcome and no partner access.
             if previous and previous[1].endswith('_partner'):
                 self._recent_start_sends.pop(user_id, None)
             self._recent_partner_starts.pop(user_id, None)
