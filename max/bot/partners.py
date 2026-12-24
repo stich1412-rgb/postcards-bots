@@ -193,7 +193,6 @@ class PartnerProgram:
         rows = [[{'type':'callback','text':'🔗 Мои ссылки','payload':'partner:page:0'},
                  {'type':'callback','text':'➕ Создать ссылку','payload':'partner:new'}],
                 [{'type':'callback','text':'🎨 Создать рекламный креатив','payload':'partner:creative'}],
-                [{'type':'callback','text':'👥 Приглашение партнёров','payload':'partner:team'}],
                 [{'type':'callback','text':'💸 Запросить вывод','payload':'partner:withdraw'}]]
         rows.append([{'type':'callback','text':'↩️ Меню','payload':'main_menu'}])
         url = await self.link_url(primary['code'])
@@ -212,23 +211,14 @@ class PartnerProgram:
             keyboard(rows), disable_link_preview=True)
 
     async def team(self, user_id: int) -> None:
+        """The invitation section is closed; old messages may still carry its button."""
         if not await self._require_access(user_id):
             return
-        link = await self.db.create_partner_recruit_link(user_id)
-        since = user_report_since(user_id)
-        stats = await self.db.partner_team_stats(user_id, since=since)
-        url = await self.recruit_link_url(link['code'])
-        rows = [[{'type':'callback','text':'Назад','payload':'partner'}]]
-        text = (
-            '👥 **Приглашение партнёров**\n\n'
-            'Получайте 5% от партнёрского дохода каждого приглашённого партнёра.\n\n'
-            'Доступ к программе новому партнёру открывает администратор.\n\n'
-            '**Ваша статистика:**\n'
-            f"• Закреплено партнёров: **{stats['recruited']}**\n"
-            f"• Ваш доход: **{money(stats['earnings_kopecks'])}**\n\n"
-            + ('Ссылка:\n' + url if url else 'Ссылка временно недоступна.')
+        await self.max.send_message(
+            user_id,
+            '👥 Раздел «Приглашение партнёров» закрыт.',
+            keyboard([[{'type':'callback','text':'↩️ Партнёрская программа','payload':'partner'}]]),
         )
-        await self.max.send_message(user_id, text, keyboard(rows), disable_link_preview=True)
 
     async def detail(self, user_id: int, code: str) -> None:
         if not await self._require_access(user_id):
