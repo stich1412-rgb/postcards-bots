@@ -2637,7 +2637,7 @@ class Database(
             await self._db().commit()
 
     async def create_payment_order(
-        self, user_id: int, email: str, amount_kopecks: int, generations: int,
+        self, user_id: int, email: str | None, amount_kopecks: int, generations: int,
         *, expires_at: int | None = None, choose_method: bool = False,
     ) -> aiosqlite.Row | None:
         async with self._lock:
@@ -3004,8 +3004,33 @@ class Database(
             )
             await self._db().commit()
 
-    async def select_checkout_method(self, order_id: str, user_id: int, method: str):
-        if method not in {'sberbank', 'sbp', 'other'}:
+    async def schedule_banka_check(self, event_id, order):
+        # The webhook only wakes the authenticated payment checker. Persist the
+        # event and due time together so a restart cannot drop the check.
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute("BEGIN IMMEDIATE")
+                result = await db.execute(
+                    "INSERT INTO bot_events(event_key,event_type,user_id,created_at) "
+                    "VALUES (?, 'banka_webhook', ?, ?) ON CONFLICT(event_key) DO NOTHING",
+                    ('banka:' + event_id, order['user_id'], int(time.time())),
+                )
+                fresh = result.rowcount == 1
+                if fresh:
+                    await db.execute(
+                        "UPDATE payments SET last_checked_at=0 WHERE order_id=? AND payment_id=? "
+                        "AND status='pending' AND credited_at IS NULL",
+                        (order['order_id'], order['payment_id']),
+                    )
+                await db.commit()
+                return fresh
+            except BaseException:
+                await db.rollback()
+                raise
+
+    async def select_checkout_method(self, order_id: str, user_id: int, method: str, *, webhook=False):
+        if method not in {'banka_sbp', 'banka_card'}:
             return None
         async with self._lock:
             db = self._db()
@@ -3014,7 +3039,7 @@ class Database(
                 await db.execute("""UPDATE payments SET checkout_method=?,status='creating',updated_at=?
                     WHERE order_id=? AND user_id=? AND status='choosing_method'
                     AND payment_id IS NULL AND created_at>?""",
-                    (method, now, order_id, user_id, now - 23 * 3600))
+                    (method + '_webhook' if webhook else method, now, order_id, user_id, now - 23 * 3600))
                 row = await (await db.execute(
                     'SELECT * FROM payments WHERE order_id=? AND user_id=?',
                     (order_id, user_id),

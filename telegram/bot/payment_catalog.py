@@ -2,8 +2,8 @@ from dataclasses import dataclass
 import time
 
 
-AGREEMENT_URL = "https://telegra.ph/Polzovatelskoe-soglasheni-09-16"
-PRIVACY_URL = "https://telegra.ph/Politika-konfidencialnosti-09-16-66"
+AGREEMENT_URL = "https://telegra.ph/Polzovatelskoe-soglashenie-12-22-43"
+PRIVACY_URL = "https://telegra.ph/Politika-konfidencialnosti-12-22-67"
 @dataclass(frozen=True)
 class Package:
     generations: int

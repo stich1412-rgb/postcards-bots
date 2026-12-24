@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from . import banka
 from .db import Database
 from .keyboards import keyboard, main_menu_keyboard
 from .max_client import MaxAPIError, MaxClient, MaxDeliveryUncertainError
@@ -29,9 +30,6 @@ log = logging.getLogger(__name__)
 EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}$")
 PRICING_IMAGE_PATH = Path(__file__).resolve().parent / 'assets' / 'pricing.png'
 PAYMENT_GIFT_IMAGE_PATH = Path(__file__).resolve().parent / 'assets' / 'main_menu.png'
-NO_EMAIL_RECEIPT_ADDRESS = 'mar1.andre@yandex.com'
-
-
 def valid_email(email: str) -> bool:
     return len(email) <= 254 and len(email.partition('@')[0]) <= 64 and bool(EMAIL_RE.fullmatch(email)) and '..' not in email
 
@@ -57,9 +55,9 @@ def safe_confirmation_url(url: Any) -> str | None:
     return url
 
 
-def payment_keyboard(order_id: str, url: str | None = None) -> list[dict]:
+def payment_keyboard(order_id: str, url: str | None = None, *, via_banka: bool = False) -> list[dict]:
     rows = []
-    url = safe_confirmation_url(url)
+    url = banka.checkout_url(url) if via_banka else safe_confirmation_url(url)
     if url:
         rows.append([{'type': 'link', 'text': '💳 Оплатить', 'url': url}])
     rows.append([{'type': 'callback', 'text': '✅ Проверить оплату', 'payload': f'pay_check:{order_id}'}])
@@ -150,6 +148,7 @@ class PaymentService:
     def __init__(self, client: YooKassaClient, db: Database, max_client: MaxClient,
                  admin_ids: frozenset[int], metrica: YandexMetricaClient | None = None):
         self.client = client
+        self.banka_key = os.getenv("BANKA_API_KEY", "").strip() if not client.test else ""
         self.db = db
         self.max = max_client
         self.admin_ids = admin_ids
@@ -159,6 +158,7 @@ class PaymentService:
         self._notification_lock = asyncio.Lock()
         self._metrica_lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(3)
+        self._payment_wakeup = asyncio.Event()
         self._pricing_image_token: str | None = None
         self._pricing_image_lock = asyncio.Lock()
         self._gift_image_token: str | None = None
@@ -233,85 +233,26 @@ class PaymentService:
             self._gift_image_token = token
             return token
 
-    async def show_consent(self, user_id: int, quantity: int, *, reminder_click_id: str | None = None) -> None:
+    async def start_checkout(self, user_id: int, quantity: int, *, reminder_click_id: str | None = None) -> None:
         package = available_package(quantity)
         if package is None:
             await self.show_packages(user_id)
             return
         await self.db.cancel_purchase_session(user_id)
-        await self.request_email(user_id, quantity, package.rubles, reminder_click_id=reminder_click_id)
-
-    async def request_email(
-        self, user_id: int, quantity: int, accepted_rubles: int | None = None,
-        *, force_prompt: bool = False, reminder_click_id: str | None = None,
-    ) -> None:
-        package = available_package(quantity)
-        if package is None:
-            await self.show_packages(user_id)
-            return
-        if accepted_rubles != package.rubles:
-            # Old consent buttons must not silently change the agreed price.
-            await self.show_consent(user_id, quantity)
-            return
         await self.db.set_purchase_session(user_id, quantity, reminder_click_id=reminder_click_id)
-        saved_email = await self.db.saved_receipt_email(user_id)
-        if saved_email and valid_email(saved_email) and not force_prompt:
-            await self._create_order(user_id, package, saved_email, saved=True)
-            return
-        await self._send_checkout_message(
-            user_id, '📧 **Отправьте email для чека**\n\n'
-            'Пример: example@yandex.ru (для чека)',
-            self._email_keyboard(),
-        )
+        await self._create_order(user_id, package)
 
-    @staticmethod
-    def _email_keyboard(*, include_no_email: bool = True) -> list[dict]:
-        rows = []
-        if include_no_email:
-            rows.append([{'type': 'callback', 'text': 'У меня нет почты', 'payload': 'buy_no_email'}])
-        return keyboard(rows)
-
-    async def use_no_email(self, user_id: int) -> None:
+    async def resume_checkout(self, user_id: int) -> None:
         session = await self.db.purchase_session(user_id)
-        if session is None:
-            await self.show_packages(user_id)
-            return
-        package = available_package(int(session['generations']))
+        package = available_package(int(session['generations'])) if session else None
         if package is None:
             await self.show_packages(user_id)
             return
-        # This fallback is for one purchase only, not the user's saved address.
-        await self._create_order(
-            user_id, package, NO_EMAIL_RECEIPT_ADDRESS, saved=False, fallback=True
-        )
+        await self._create_order(user_id, package)
 
-    async def handle_email(self, user_id: int, text: str) -> bool:
-        session = await self.db.purchase_session(user_id)
-        if session is None:
-            return False
-        email = text.strip()
-        if not valid_email(email):
-            await self._send_checkout_message(
-                user_id,
-                'Проверьте email и отправьте его ещё раз, например: example@yandex.ru',
-                self._email_keyboard(),
-            )
-            return True
-        quantity = int(session['generations'])
-        package = available_package(quantity)
-        if package is None:
-            await self.show_packages(user_id)
-            return True
-        await self.db.save_receipt_email(user_id, email)
-        await self._create_order(user_id, package, email, saved=False)
-        return True
-
-    async def _create_order(
-        self, user_id: int, package: Any, email: str, *, saved: bool,
-        fallback: bool = False,
-    ) -> None:
+    async def _create_order(self, user_id: int, package: Any) -> None:
         order = await self.db.create_payment_order(
-            user_id, email, package.rubles * 100, package.generations,
+            user_id, None, package.rubles * 100, package.generations,
             expires_at=package.expires_at, choose_method=True,
         )
         if order is not None:
@@ -321,6 +262,8 @@ class PaymentService:
 
     async def _fetch_and_apply(self, order: Any) -> Any:
         await self.db.touch_payment_check(order['order_id'])
+        if order['checkout_method'] in banka.ORDER_METHODS:
+            return await self._check_banka(order)
         if order['payment_id']:
             payment = await self.client.get_payment(order['payment_id'])
         elif order['status'] == 'creating':
@@ -335,7 +278,26 @@ class PaymentService:
         await self._apply(order, payment)
         return await self.db.payment_order(order['order_id'])
 
+    async def _check_banka(self, order):
+        if order['status'] not in {'creating', 'pending'}:
+            return order
+        order_id = order['order_id']
+        if not order['payment_id'] and time.time() - order['created_at'] >= 23 * 3600:
+            await self.db.mark_payment_creation_failed(order_id, review=True)
+            await self._alert_admin(f'⚠️ BANKA BOT. Сверьте создание платежа {order_id}.')
+            return await self.db.payment_order(order_id)
+        payment_id, status, url = await banka.payment(self.client.session, self.banka_key, order)
+        await self.db.apply_verified_payment(
+            order_id, payment_id, status, url, None, admin_ids=self.admin_ids,
+            metrica_enabled=self.metrica is not None, vk_enabled=bool(os.getenv('VK_ADS_PIXEL_ID')),
+        )
+        if status == 'review':
+            await self._alert_admin(f'⚠️ BANKA BOT. Неполная оплата заказа {order_id}.')
+        return await self.db.payment_order(order_id)
+
     async def _apply(self, order: Any, payment: dict[str, Any]) -> None:
+        if order['checkout_method'] in banka.ORDER_METHODS:
+            raise ValueError('Incorrect payment provider')
         payment_id = str(payment.get('id', ''))
         uuid.UUID(payment_id)
         metadata = payment.get('metadata') or {}
@@ -408,13 +370,13 @@ class PaymentService:
                                         'Если вы уже оплатили, не платите повторно — проверка продолжится автоматически.',
                                         payment_keyboard(order_id))
             return
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            await self.max.send_message(user_id, 'ЮKassa временно недоступна. Не оплачивайте повторно: '
+        except (aiohttp.ClientError, asyncio.TimeoutError, banka.BankaUnavailable):
+            await self.max.send_message(user_id, 'Платёжный сервис временно недоступна. Не оплачивайте повторно: '
                                         'проверка продолжится автоматически.', payment_keyboard(order_id))
             return
         except ValueError:
             log.error('Payment verification mismatch; order=%s', order_id)
-            await self._alert_admin(f'⚠️ Ошибка сверки платежа. Проверьте заказ {order_id} в ЮKassa.')
+            await self._alert_admin(f'⚠️ Ошибка сверки платежа. Проверьте заказ {order_id} у платёжного провайдера.')
             await self.max.send_message(user_id, 'Не удалось подтвердить данные платежа. '
                                         'Не оплачивайте повторно, обратитесь к менеджеру.', payment_keyboard(order_id))
             return
@@ -428,7 +390,7 @@ class PaymentService:
                                         'Нажимая «Оплатить», вы соглашаетесь с '
                                         f'[Пользовательским соглашением]({AGREEMENT_URL}) и '
                                         f'[Политикой конфиденциальности]({PRIVACY_URL}).',
-                                        payment_keyboard(order_id, order['confirmation_url']))
+                                        payment_keyboard(order_id, order['confirmation_url'], via_banka=order['checkout_method'] in banka.ORDER_METHODS))
             await self.record_payment_link_message(order, response)
         elif order['status'] == 'waiting_for_capture':
             await self.max.send_message(user_id, 'Платёж обрабатывается. Подтверждение придёт автоматически.', payment_keyboard(order_id))
@@ -462,7 +424,7 @@ class PaymentService:
             # A webhook may beat the create-payment response. Metadata is only a lookup hint;
             # all fields are then independently checked via authenticated provider API.
             order = await self.db.payment_order(str((obj.get('metadata') or {}).get('order_id', '')))
-        if order is None:
+        if order is None or order['checkout_method'] in banka.ORDER_METHODS:
             return
         async with self._semaphore:
             payment = await self.client.get_payment(payment_id)
@@ -526,9 +488,9 @@ class PaymentService:
                     f'Сумма: **{amount} ₽**\n'
                     f'Источник: {source}\n'
                     f"Заказ: {order['order_id']}\n\n"
-                    '✅ Оплата подтверждена ЮKassa, генерации начислены.'
+                    '✅ Оплата подтверждена, генерации начислены.'
                 )
-                if int(order['admin_id']) == 7169743496:
+                if int(order['admin_id']) in {7169743496, 1048917973}:
                     short_amount = f"{Decimal(order['amount_kopecks']) / 100:.2f}".rstrip('0').rstrip('.').replace('.', ',')
                     text = f'🥳 **Ура! Новая оплата** - {short_amount} ₽'
                 if not await self.db.claim_payment_delivery('admin', order['order_id'], order['admin_id']):
@@ -604,19 +566,46 @@ class PaymentService:
             except Exception:
                 log.warning('Payment reconciliation failed: order=%s', order['order_id'])
 
+    async def handle_banka_event(self, event_id, payment_id, order_id):
+        order = await self.db.payment_order_by_provider_id(payment_id)
+        if order is None:
+            # Early events can beat the create response. Never use an incoming
+            # payment ID to bind an unconfirmed local order.
+            if isinstance(order_id, str) and len(order_id) == 36:
+                local = await self.db.payment_order(order_id)
+                if local is not None and local['checkout_method'] in banka.ORDER_METHODS and local['status'] == 'creating':
+                    raise banka.BankaUnavailable('Waiting for payment ID')
+            return
+        if order['checkout_method'] not in banka.ORDER_METHODS or order['order_id'] != order_id:
+            raise ValueError('Payment order mismatch')
+        if await self.db.schedule_banka_check(event_id, order):
+            self._payment_wakeup.set()
+
     async def _reconcile_loop(self) -> None:
         while True:
+            self._payment_wakeup.clear()
             try:
                 await asyncio.gather(*(self._reconcile_one(order) for order in await self.db.payments_to_reconcile()))
                 await self._notify_orders()
                 await self._send_metrica_payments()
             except Exception:
                 log.exception('YooKassa reconciliation loop failed')
-            await asyncio.sleep(30)
+            try:
+                await asyncio.wait_for(self._payment_wakeup.wait(), timeout=30)
+            except asyncio.TimeoutError:
+                pass
 
 
     async def choose_method(self, order_id: str, user_id: int, method: str) -> None:
-        order = await self.db.select_checkout_method(order_id, user_id, method)
+        if method not in banka.METHODS:
+            await self.check_order(order_id, user_id)
+            return
+        if not self.banka_key:
+            await self.max.send_message(user_id, 'Оплата временно недоступна. Попробуйте позже.')
+            return
+        order = await self.db.select_checkout_method(
+            order_id, user_id, method, webhook=bool(os.getenv('BANKA_WEBHOOK_SECRET')),
+        )
         if order is None:
             await self.max.send_message(user_id, 'Выбор оплаты устарел или недоступен. Выберите пакет заново.')
             await self.show_packages(user_id)
@@ -637,9 +626,8 @@ class PaymentService:
             keyboard([[{'type': 'callback', 'text': label,
                         'payload': f"pay_method:{order['order_id']}:{method}"}]
                       for method, label in (
-                          ('sberbank', '🟢 SberPay'),
-                          ('sbp', '🇷🇺 СБП (любой банк)'),
-                          ('other', '🏦 Другие способы'),
+                          ('banka_sbp', '🇷🇺 СБП'),
+                          ('banka_card', '💳 Банковская карта'),
                       )]),
         )
 
@@ -659,8 +647,6 @@ class PaymentService:
 
     async def _send_checkout_message(self, user_id, text, attachments=None):
         token = None
-        # A typed email is a new incoming message, but its checkout should keep
-        # the already displayed bot card rather than produce an extra screen.
         if hasattr(self.max, 'callback_menu_edit_active') and not self.max.callback_menu_edit_active():
             message_id = await self.db.last_checkout_card(user_id)
             if message_id:

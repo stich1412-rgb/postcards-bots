@@ -261,19 +261,27 @@ SUPPORT_IMAGE_PATH = Path(__file__).resolve().parent / "assets" / "support_intro
 ANIMATE_PHOTO_PREVIEW_PATH = (
     Path(__file__).resolve().parent / "assets" / "animate_photo_preview.png"
 )
-PAYMENT_HELP_VIDEO_PATH = Path(__file__).resolve().parent / "assets" / "payment_help.mp4"
 PROMPT_HELP_VIDEO_PATH = Path(__file__).resolve().parent / "assets" / "prompt_help.mp4"
 PAYMENT_HELP_TEXT = (
     "**💳 Как купить генерации**\n\n"
-    "1. В главном меню нажмите **«🛒 Купить генерации»**.\n"
-    "2. Выберите подходящий пакет.\n"
-    "3. Нажмите **«✅ Согласен, продолжить»**.\n"
-    "4. Если бот попросит, отправьте email для чека.\n"
-    "5. Перейдите по кнопке **«💳 Оплатить в ЮKassa»** и завершите оплату.\n"
-    "6. Генерации начислятся автоматически. Если баланс не обновился, "
-    "нажмите **«✅ Проверить оплату»** под ссылкой на оплату.\n\n"
-    "В видео показано, как получить ссылку на оплату 👆"
+    "1. Нажмите «🛒 Пополнить» или отправьте /shop.\n"
+    "2. Выберите пакет, затем «🇷🇺 СБП» или «💳 Банковская карта».\n"
+    "3. Нажмите «💳 Оплатить» и завершите оплату.\n\n"
+    "Генерации начислятся автоматически. Если баланс не обновился, "
+    "нажмите «✅ Проверить оплату» под ссылкой."
 )
+USER_COMMANDS = {
+    'start': 'Главное меню',
+    'menu': 'Создать открытку или фото',
+    'balance': 'Мой баланс',
+    'shop': 'Купить генерации',
+    'referral': 'Пригласить друга',
+    'support': 'Поддержка',
+    'help': 'Помощь по командам',
+    'id': 'Мой Telegram ID',
+    'partner': 'Партнёрская программа',
+    'partnerlink': 'Создать партнёрскую ссылку',
+}
 PROMPT_HELP_TEXT = (
     "**✍️ Как правильно описать будущую открытку**\n\n"
     "1. Нажмите **«🎨 Создать» → «По своему описанию»**.\n"
@@ -494,8 +502,6 @@ class BotService:
         self._support_image_token: str | None = None
         self._animate_photo_preview_lock = asyncio.Lock()
         self._animate_photo_preview_token: str | None = None
-        self._payment_help_video_lock = asyncio.Lock()
-        self._payment_help_video_token: str | None = None
         self._prompt_help_video_lock = asyncio.Lock()
         self._prompt_help_video_token: str | None = None
         self._chud_refresh_lock = asyncio.Lock()
@@ -1356,6 +1362,19 @@ class BotService:
             sender.get("username"),
             startup_bonus=True,
         )
+        command = text.lower()
+        if command in {'/shop', '/support', '/help', '/partnerlink'}:
+            await self.db.cancel_partner_link_session(user_id)
+            if command == '/shop' and self.payments is not None:
+                await self.payments.show_packages(user_id)
+            elif command == '/partnerlink':
+                await self.partners.begin_create(user_id)
+            elif command == '/help':
+                commands = '\n'.join(f'/{name} — {label}' for name, label in USER_COMMANDS.items())
+                await self.max.send_message(user_id, commands, main_menu_keyboard())
+            else:
+                await self._send_support_intro(user_id)
+            return
         if text.lower() in {"/", "/admin", "/commands"}:
             await self._send_admin_commands(user_id)
             return
@@ -1516,12 +1535,10 @@ class BotService:
         user = await self.db.get_user(user_id)
         if user is None:
             return
-        # MAX may attach a link preview to an email. Attachments must not silently
-        # bypass an active purchase session; handle_email validates the text.
         if text and await self.partners.accept_name(user_id, text):
             return
-        if (self.payments is not None and text
-                and await self.payments.handle_email(user_id, text)):
+        if self.payments is not None and text and await self.db.purchase_session(user_id):
+            await self.payments.resume_checkout(user_id)
             return
         if user['state'] == 'awaiting_channel_post_description' and text:
             if not self._can_create_channel_post(user_id):
@@ -2257,16 +2274,6 @@ class BotService:
             )
         await self._remember_creation_message(user_id, response)
 
-    async def _get_payment_help_video_token(self) -> str:
-        if self._payment_help_video_token is not None:
-            return self._payment_help_video_token
-        async with self._payment_help_video_lock:
-            if self._payment_help_video_token is None:
-                self._payment_help_video_token = await self.max.upload_video_file(
-                    PAYMENT_HELP_VIDEO_PATH
-                )
-            return self._payment_help_video_token
-
     async def _send_subscription_charge_help(self, user_id: int) -> None:
         await self.max.send_message(
             user_id,
@@ -2286,23 +2293,7 @@ class BotService:
         )
 
     async def _send_payment_help(self, user_id: int) -> None:
-        buttons = payment_help_keyboard()
-        try:
-            token = await self._get_payment_help_video_token()
-            try:
-                response = await self.max.send_video_token(
-                    user_id, token, PAYMENT_HELP_TEXT, buttons
-                )
-            except MaxAPIError:
-                # A cached upload token may expire. Refresh it once.
-                self._payment_help_video_token = None
-                token = await self._get_payment_help_video_token()
-                response = await self.max.send_video_token(
-                    user_id, token, PAYMENT_HELP_TEXT, buttons
-                )
-        except Exception:
-            log.exception("Could not send payment help video to user %s", user_id)
-            response = await self.max.send_message(user_id, PAYMENT_HELP_TEXT, buttons)
+        response = await self.max.send_message(user_id, PAYMENT_HELP_TEXT, payment_help_keyboard())
         if message_id := self._sent_message_id(response):
             await self.db.protect_message(message_id, user_id, kind="payment_help")
 
@@ -2427,7 +2418,7 @@ class BotService:
             await self.max.send_message(user_id, 'Рассылки отключены. Вы можете продолжать пользоваться ботом.', main_menu_keyboard())
         elif payload in {'reminder_buy:3', 'reminder_buy:5'} and self.payments is not None:
             click_id = await self.db.record_reminder_click(user_id, str(callback_id or 'reminder'))
-            await self.payments.show_consent(user_id, 3, reminder_click_id=click_id)
+            await self.payments.start_checkout(user_id, 3, reminder_click_id=click_id)
         elif payload.startswith('pay_method:') and self.payments is not None:
             parts = payload.split(':')
             if len(parts) == 3:
@@ -2541,19 +2532,16 @@ class BotService:
             await self.db.cancel_purchase_session(user_id)
             await self._send_balance(user_id)
         elif payload == 'buy_no_email' and self.payments is not None:
-            await self.payments.use_no_email(user_id)
+            await self.payments.resume_checkout(user_id)
         elif self.payments is not None and payload.startswith(('buy_package:', 'buy_accept:', 'buy_email:')):
             action, _, raw_quantity = payload.partition(':')
             quantity_text, _, price_text = raw_quantity.partition(':')
             if quantity_text.isdigit():
                 quantity = int(quantity_text)
                 if action == 'buy_package':
-                    await self.payments.show_consent(user_id, quantity)
+                    await self.payments.start_checkout(user_id, quantity)
                 else:
-                    await self.payments.request_email(
-                        user_id, quantity, int(price_text) if price_text.isdigit() else None,
-                        force_prompt=action == 'buy_email',
-                    )
+                    await self.payments.show_packages(user_id)
         elif self.payments is not None and payload.startswith('pay_check:'):
             await self.payments.check_order(payload.partition(':')[2], user_id)
         elif payload.startswith("category:"):

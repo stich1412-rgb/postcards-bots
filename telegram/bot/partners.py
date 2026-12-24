@@ -3,11 +3,10 @@ from __future__ import annotations
 import re
 from urllib.parse import urlencode
 
-from .keyboards import keyboard
+from .keyboards import SUPPORT_URL, keyboard
 
 PARTNER_RE = re.compile(r'^partner_([a-f0-9]{16})$', re.IGNORECASE)
 PARTNER_RECRUIT_RE = re.compile(r'^partnerteam_([a-f0-9]{16})$', re.IGNORECASE)
-WITHDRAW_URL = 'https://clck.ru/3QRsyy'
 
 
 def partner_code(payload) -> str | None:
@@ -307,9 +306,9 @@ class PartnerProgram:
             f"Всего заработано: **{money(direct + team_income)}**\n"
             f"Выплачено: **{money(payout['paid_kopecks'])}**\n"
             f"Доступно к выводу: **{money(payout['available_kopecks'])}**.\n\n"
-            f'Для вывода напишите [менеджеру]({WITHDRAW_URL}) и укажите ваш ID: **{user_id}**.\n'
-            'Менеджер проверит доступную сумму, согласует выплату и реквизиты. '
+            f'Для вывода напишите [в техподдержку]({SUPPORT_URL}) и укажите ваш ID: **{user_id}**.\n'
+            'Специалист поддержки проверит доступную сумму и согласует с вами реквизиты для выплаты. '
             'Нажатие кнопки не списывает заработок и не выполняет автоматический перевод.',
-            keyboard([[{'type':'link','text':'✍️ Написать менеджеру','url':WITHDRAW_URL}],
+            keyboard([[{'type':'link','text':'✍️ Написать в техподдержку','url':SUPPORT_URL}],
                       [{'type':'callback','text':'↩️ Партнёрская программа','payload':'partner'}]]),
             disable_link_preview=True)
