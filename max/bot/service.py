@@ -185,6 +185,8 @@ from .prompts_offer import (
 log = logging.getLogger(__name__)
 # Seconds before an image generation with an unknown outcome is refunded; 0 disables.
 UNCERTAIN_IMAGE_REFUND_AFTER = int(os.getenv('UNCERTAIN_IMAGE_REFUND_AFTER', '600'))
+# The public partner link opens the programme only for accounts older than this; 0 disables.
+PARTNER_LINK_MIN_ACCOUNT_AGE = int(os.getenv('PARTNER_LINK_MIN_ACCOUNT_AGE', '86400'))
 BONUS_HUB_DETAILS = {
     'ugolok': (UGOLOK_CHANNEL_NAME, UGOLOK_CHANNEL_URL),
     'chud': (CHUD_CHANNEL_NAME, CHUD_CHANNEL_URL),
@@ -3286,6 +3288,17 @@ class BotService:
                 self._recent_start_sends.pop(user_id, None)
             self._recent_partner_starts.pop(user_id, None)
             return False
+        if code is None and PARTNER_LINK_MIN_ACCOUNT_AGE > 0:
+            # The public link is for people who already use the bot. Someone who
+            # joined through it gets the ordinary welcome, including on MAX's
+            # paired second start event a moment later.
+            account = await self.db.get_user(user_id)
+            created_at = int(account['created_at'] or 0) if account is not None else int(time.time())
+            if created_at and time.time() - created_at < PARTNER_LINK_MIN_ACCOUNT_AGE:
+                if previous and previous[1].endswith('_partner'):
+                    self._recent_start_sends.pop(user_id, None)
+                self._recent_partner_starts.pop(user_id, None)
+                return False
         if not await self.db.open_partner_link_access(user_id, code):
             return False
         if self.payments is not None:
