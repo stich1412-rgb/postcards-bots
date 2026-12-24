@@ -2,14 +2,18 @@
 
 import time
 
+from .music_channel_bonus import SONGS_WITH_SOUL_CHANNEL_ID
 
-BONUS_HUB_CHANNELS = ("ugolok", "chud", "kras")
+
+BONUS_HUB_CHANNELS = ("ugolok", "chud", "kras", "ideas", "songs")
+# Channels that never were part of the old mandatory subscription.
+BONUS_HUB_STANDALONE = ("ideas", "songs")
 BONUS_TEST_ADMIN_ID = 5486300
 
 BONUS_HUB_SCHEMA = """
 CREATE TABLE IF NOT EXISTS bonus_hub_offers (
     user_id INTEGER NOT NULL REFERENCES users(user_id),
-    channel_code TEXT NOT NULL CHECK(channel_code IN ('ugolok','chud','kras')),
+    channel_code TEXT NOT NULL CHECK(channel_code IN ('ugolok','chud','kras','ideas','songs')),
     status TEXT NOT NULL CHECK(status IN ('eligible','ineligible','claimed')),
     offered_at INTEGER NOT NULL,
     claimed_at INTEGER,
@@ -27,7 +31,20 @@ class BonusHubDatabaseMixin:
             "SELECT subscription_bonus_claimed, subscribed_at FROM users WHERE user_id=?",
             (user_id,),
         )).fetchone()
-        if user is None or user["subscription_bonus_claimed"] or user["subscribed_at"] is not None:
+        if user is None:
+            return True
+        if channel_code == "ideas":
+            # Already in the channel before its broadcast, or already rewarded through it.
+            return await (await db.execute(
+                """SELECT 1 FROM ideas_bonus_recipients WHERE user_id=?
+                   AND (baseline_member=1 OR credited_at IS NOT NULL)""", (user_id,),
+            )).fetchone() is not None
+        if channel_code == "songs":
+            return await (await db.execute(
+                "SELECT 1 FROM channel_subscription_rewards WHERE user_id=? AND channel_id=?",
+                (user_id, SONGS_WITH_SOUL_CHANNEL_ID),
+            )).fetchone() is not None
+        if user["subscription_bonus_claimed"] or user["subscribed_at"] is not None:
             return True
         if channel_code == "ugolok":
             query = """SELECT 1 FROM ugolok_offer_recipients WHERE user_id=?
@@ -141,6 +158,19 @@ class BonusHubDatabaseMixin:
                                WHERE user_id=? AND channel_code=?""",
                             (now, user_id, channel_code),
                         )
+                        # One reward per channel: close the same channel's broadcast offer too.
+                        if channel_code == "songs":
+                            await db.execute(
+                                """INSERT OR IGNORE INTO channel_subscription_rewards
+                                   (user_id,channel_id,credited_at) VALUES (?,?,?)""",
+                                (user_id, SONGS_WITH_SOUL_CHANNEL_ID, now),
+                            )
+                        elif channel_code == "ideas":
+                            await db.execute(
+                                """UPDATE ideas_bonus_recipients SET credited_at=?
+                                   WHERE user_id=? AND credited_at IS NULL""",
+                                (now, user_id),
+                            )
                         status = "credited"
                 balance_row = await (await db.execute(
                     "SELECT balance FROM users WHERE user_id=?", (user_id,),
@@ -159,8 +189,10 @@ class BonusHubDatabaseMixin:
                       COUNT(*) AS generations,
                       SUM(CASE WHEN channel_code='ugolok' THEN 1 ELSE 0 END) AS ugolok,
                       SUM(CASE WHEN channel_code='chud' THEN 1 ELSE 0 END) AS chud,
-                      SUM(CASE WHEN channel_code='kras' THEN 1 ELSE 0 END) AS kras
+                      SUM(CASE WHEN channel_code='kras' THEN 1 ELSE 0 END) AS kras,
+                      SUM(CASE WHEN channel_code='ideas' THEN 1 ELSE 0 END) AS ideas,
+                      SUM(CASE WHEN channel_code='songs' THEN 1 ELSE 0 END) AS songs
                FROM bonus_hub_offers WHERE status='claimed'"""
         )).fetchone()
         return {key: int(row[key] or 0) for key in
-                ("users", "generations", "ugolok", "chud", "kras")}
+                ("users", "generations", "ugolok", "chud", "kras", "ideas", "songs")}
