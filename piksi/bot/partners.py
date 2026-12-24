@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlencode
 
 from .keyboards import keyboard
 
@@ -83,10 +82,6 @@ class PartnerProgram:
     async def link_url(self, code: str) -> str | None:
         username = (await self.max.me()).get('username')
         return f'https://max.ru/{username}?start=partner_{code}' if username else None
-
-    async def recruit_link_url(self, code: str) -> str | None:
-        username = (await self.max.me()).get('username')
-        return f'https://max.ru/{username}?start=partnerteam_{code}' if username else None
 
     async def admin_report(self, user_id: int, admin_ids, page: int = 0, owner_id: int | None = None) -> None:
         if user_id not in admin_ids:
@@ -210,46 +205,8 @@ class PartnerProgram:
         await self.max.send_message(user_id, title, keyboard(rows), disable_link_preview=True)
 
     async def team(self, user_id: int) -> None:
-        if not await self._require_access(user_id):
-            return
-        link = await self.db.create_partner_recruit_link(user_id)
-        since = user_report_since(user_id)
-        stats = await self.db.partner_team_stats(user_id, since=since)
-        url = await self.recruit_link_url(link['code'])
-        rows = []
-        if url:
-            rows.append([{
-                'type': 'link',
-                'text': '📤 Пригласить партнёра',
-                'url': 'https://max.ru/:share?' + urlencode({
-                    'text': '🤝 Зарабатывайте на открытках по фото: партнёрская программа с выплатой до 70%!\n' + url
-                }),
-            }])
-        rows.extend([
-            [{'type':'callback','text':'🔄 Обновить статистику','payload':'partner:team'}],
-            [{'type':'callback','text':'💸 Запросить вывод','payload':'partner:withdraw'}],
-            [{'type':'callback','text':'↩️ Партнёрская программа','payload':'partner'}],
-        ])
-        text = (
-            '**👥 Приглашение партнёров**\n\n'
-            + ('📅 Показатели за новый период с 12.10.2026, 19:38 МСК. Ранее начисленное сохранено.\n\n' if since else '')
-            +
-            'Получайте **5% от партнёрского дохода** каждого приглашённого партнёра. '
-            'Приглашённый партнёр продолжает получать своё вознаграждение полностью — ваш бонус '
-            'начисляется дополнительно.\n\n'
-            'Ваш доход составляет **5% от фактически начисленного ему вознаграждения**.\n\n'
-            '**Ваша статистика:**\n'
-            f"• Открыли ссылку: **{stats['opened']}**\n"
-            f"• Закреплено партнёров: **{stats['recruited']}**\n"
-            f"• Активных партнёров: **{stats['active_partners']}**\n"
-            f"• Оплат у их клиентов: **{stats['paid_orders']}**\n"
-            f"• Доход приглашённых партнёров: **{money(stats['recruited_earnings_kopecks'])}**\n"
-            f"• Ваш доход (5%): **{money(stats['earnings_kopecks'])}**\n\n"
-            + ('**Ссылка для приглашения партнёров:**\n' + url if url else 'Ссылка временно недоступна.')
-            + '\n\nПартнёр закрепляется за первой ссылкой до создания собственной партнёрской ссылки. '
-            'Самоприглашения не учитываются.'
-        )
-        await self.max.send_message(user_id, text, keyboard(rows), disable_link_preview=True)
+        # Old MAX messages can still send partner:team.
+        await self.overview(user_id)
 
     async def detail(self, user_id: int, code: str) -> None:
         if not await self._require_access(user_id):
