@@ -14,7 +14,10 @@ from .photo_input import (photo_input, photos_ready, photo_input_context,
                           document_image_counts)
 from .max_client import marketing_delivery
 
-from .music_channel_bonus import MUSIC_BONUS_CALLBACK, MUSIC_BONUS_CREATE_CALLBACK, check_music_channel_subscription
+from .music_channel_bonus import (
+    MUSIC_BONUS_CALLBACK, MUSIC_BONUS_CREATE_CALLBACK, SONGS_WITH_SOUL_CHANNEL_ID,
+    SONGS_WITH_SOUL_CHANNEL_NAME, SONGS_WITH_SOUL_CHANNEL_URL, check_music_channel_subscription,
+)
 from .hour_subscription_offer import HourSubscriptionOffer
 from .queue_wakeup import wait_for_queue_change
 
@@ -186,7 +189,11 @@ BONUS_HUB_DETAILS = {
     'ugolok': (UGOLOK_CHANNEL_NAME, UGOLOK_CHANNEL_URL),
     'chud': (CHUD_CHANNEL_NAME, CHUD_CHANNEL_URL),
     'kras': (KRAS_CHANNEL_NAME, KRAS_CHANNEL_URL),
+    'ideas': ('Идеи для фотосессий', PROMPTS_CHANNEL_URL),
+    'songs': (SONGS_WITH_SOUL_CHANNEL_NAME, SONGS_WITH_SOUL_CHANNEL_URL),
 }
+# Channels outside the configured main channels carry their own chat id.
+BONUS_HUB_CHAT_IDS = {'ideas': PROMPTS_CHANNEL_ID, 'songs': SONGS_WITH_SOUL_CHANNEL_ID}
 REFERRAL_RE = re.compile(r"^ref_(\d+)$")
 DIRECT_RE = re.compile(r"^(?:yd|direct)_(\d{1,32})$", re.IGNORECASE)
 SITE_RE = re.compile(r"^site_(\d{1,32})$", re.IGNORECASE)
@@ -5091,6 +5098,15 @@ class BotService:
                 self._referral_image_token = token
             return self._referral_image_token
 
+    def _bonus_hub_chat_id(self, channel_code: str) -> int | None:
+        if channel_code in BONUS_HUB_CHAT_IDS:
+            return BONUS_HUB_CHAT_IDS[channel_code]
+        name, _ = BONUS_HUB_DETAILS[channel_code]
+        channel = next(
+            (item for item in self.settings.channels if item.name == name), None
+        )
+        return channel.chat_id if channel is not None else None
+
     async def _send_next_bonus_offer(self, user_id: int) -> None:
         """Send one eligible channel as a new message, keeping earlier messages."""
         test_admin = (user_id == BONUS_TEST_ADMIN_ID
@@ -5100,11 +5116,8 @@ class BotService:
                 user_id, channel_code, allow_existing=test_admin,
             )
             if status == 'new':
-                name, _ = BONUS_HUB_DETAILS[channel_code]
-                channel = next(
-                    (item for item in self.settings.channels if item.name == name), None
-                )
-                if channel is None or channel.chat_id is None:
+                chat_id = self._bonus_hub_chat_id(channel_code)
+                if chat_id is None:
                     log.error('Bonus channel %s is not configured', channel_code)
                     await self.max.send_message(
                         user_id, 'Проверка подписки временно недоступна. Попробуйте позже.'
@@ -5114,7 +5127,7 @@ class BotService:
                 if not test_admin:
                     try:
                         already_member = user_id in await self.max.channel_members(
-                            channel.chat_id, [user_id]
+                            chat_id, [user_id]
                         )
                     except MaxDeliveryUncertainError:
                         raise
@@ -5179,15 +5192,13 @@ class BotService:
             )
             return
         name, url = BONUS_HUB_DETAILS[channel_code]
-        channel = next(
-            (item for item in self.settings.channels if item.name == name), None
-        )
-        if channel is None or channel.chat_id is None:
+        chat_id = self._bonus_hub_chat_id(channel_code)
+        if chat_id is None:
             log.error('Bonus channel %s is not configured', channel_code)
             await self.max.send_message(user_id, 'Проверка подписки временно недоступна.')
             return
         try:
-            member = user_id in await self.max.channel_members(channel.chat_id, [user_id])
+            member = user_id in await self.max.channel_members(chat_id, [user_id])
         except MaxDeliveryUncertainError:
             raise
         except Exception:
@@ -5238,7 +5249,9 @@ class BotService:
             f'Всего начислено генераций: **{stats["generations"]}**\n\n'
             f'Уголок Открыток: {stats["ugolok"]}\n'
             f'Чудесные открытки: {stats["chud"]}\n'
-            f'Красивые открытки: {stats["kras"]}',
+            f'Красивые открытки: {stats["kras"]}\n'
+            f'Идеи для фотосессий: {stats["ideas"]}\n'
+            f'Песни с душой: {stats["songs"]}',
         )
 
     async def _send_support_intro(self, user_id: int) -> None:
