@@ -24,7 +24,12 @@ class ImageProviderUncertain(OpenAIImageError):
     """The provider may have accepted the request. Do not generate again."""
 
 
+class TimewebServerError(ImageProviderUncertain):
+    """No image returned. Compensate a paid image job, never replay its POST."""
+
+
 class TimewebImages:
+    SERVER_ERRORS = frozenset({500, 502, 503, 504})
     MODEL = 'openai/gpt-image-2.5-sunburst'
     ENDPOINT = 'https://api.timeweb.ai/v1/'
     KEY_FILE = Path('/run/secrets/timeweb-images.key')
@@ -86,14 +91,15 @@ class TimewebImages:
                     timeout=aiohttp.ClientTimeout(total=300), **request,
                 ) as response:
                     status = response.status
-                    if provider == 'timeweb' and status == 500:
+                    if provider == 'timeweb' and status in self.SERVER_ERRORS:
                         now = time.monotonic()
                         recent = [t for t in getattr(self, '_tw_failures', []) if t > now - 60]
                         self._tw_failures = recent + [now]
                         if len(self._tw_failures) >= 3:
                             self._tw_open_until = now + 900
                             self._tw_failures = []
-                            logging.getLogger(__name__).error('Timeweb image circuit open for 900s after HTTP 500 burst')
+                            log.warning('Timeweb image circuit open for 900s after HTTP 5xx burst; last=%s', status)
+                        raise TimewebServerError(f'timeweb image outcome unknown HTTP {status}; no replay')
                     if status in self.RESERVE_STATUSES:
                         if provider == 'timeweb' and status == 429:
                             try:

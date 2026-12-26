@@ -14,6 +14,7 @@ METHODS = {'banka_sbp': 'sbp', 'banka_card': 'card'}
 # Retain the original POST body for in-flight orders on idempotent retries.
 SIGNED_METHODS = {name + '_webhook': method for name, method in METHODS.items()}
 CALLBACK_URL = 'https://bot.myyumortg.com/postcard-tg/banka/webhook'
+SUCCESS_URL = 'https://t.me/otrkrytkyy_bot'
 ORDER_METHODS = frozenset(METHODS) | frozenset(SIGNED_METHODS) | {'banka'}
 
 
@@ -50,6 +51,7 @@ async def payment(session, key, order):
         }
         if checkout in SIGNED_METHODS:
             options['json']['callback_url'] = CALLBACK_URL
+            options['json']['success_url'] = SUCCESS_URL
         if selected:
             options['json']['method'] = selected
     async with session.request(method, endpoint, headers=headers, allow_redirects=False,

@@ -2638,7 +2638,7 @@ class Database(
 
     async def create_payment_order(
         self, user_id: int, email: str | None, amount_kopecks: int, generations: int,
-        *, expires_at: int | None = None, choose_method: bool = False,
+        *, expires_at: int | None = None, direct_sbp: bool = False,
     ) -> aiosqlite.Row | None:
         async with self._lock:
             db = self._db()
@@ -2656,9 +2656,9 @@ class Database(
                 now = int(time.time())
                 await db.execute(
                     """INSERT INTO payments(order_id,user_id,generations,amount_kopecks,email,
-                       accepted_at,created_at,updated_at,status) VALUES (?,?,?,?,?,?,?,?,?)""",
+                       accepted_at,created_at,updated_at,status,checkout_method) VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (order_id,user_id,generations,amount_kopecks,email,session['accepted_at'],now,now,
-                     'choosing_method' if choose_method else 'creating'),
+                     'creating', 'banka_sbp_webhook' if direct_sbp else None),
                 )
                 await vk_ads.snapshot_order(db, order_id, user_id, now)
                 await db.execute("""INSERT INTO reminder_order_attribution(order_id,click_id)
@@ -3030,7 +3030,7 @@ class Database(
                 raise
 
     async def select_checkout_method(self, order_id: str, user_id: int, method: str, *, webhook=False):
-        if method not in {'banka_sbp', 'banka_card'}:
+        if method != 'banka_sbp':
             return None
         async with self._lock:
             db = self._db()

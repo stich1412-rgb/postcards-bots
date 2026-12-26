@@ -55,11 +55,12 @@ def safe_confirmation_url(url: Any) -> str | None:
     return url
 
 
-def payment_keyboard(order_id: str, url: str | None = None, *, via_banka: bool = False) -> list[dict]:
+def payment_keyboard(order_id: str, url: str | None = None, *, via_banka: bool = False, sbp_rubles: int | None = None) -> list[dict]:
     rows = []
     url = banka.checkout_url(url) if via_banka else safe_confirmation_url(url)
     if url:
-        rows.append([{'type': 'link', 'text': '💳 Оплатить', 'url': url}])
+        label = f'🇷🇺 Оплатить {sbp_rubles} ₽ через СБП' if sbp_rubles else '💳 Оплатить'
+        rows.append([{'type': 'link', 'text': label, 'url': url}])
     rows.append([{'type': 'callback', 'text': '✅ Проверить оплату', 'payload': f'pay_check:{order_id}'}])
     rows.append([{'type': 'callback', 'text': '↩️ К пакетам', 'payload': 'buy_generations'}])
     return keyboard(rows)
@@ -251,9 +252,12 @@ class PaymentService:
         await self._create_order(user_id, package)
 
     async def _create_order(self, user_id: int, package: Any) -> None:
+        if not self.banka_key or not os.getenv('BANKA_WEBHOOK_SECRET'):
+            await self.max.send_message(user_id, 'Оплата временно недоступна. Попробуйте позже.')
+            return
         order = await self.db.create_payment_order(
             user_id, None, package.rubles * 100, package.generations,
-            expires_at=package.expires_at, choose_method=True,
+            expires_at=package.expires_at, direct_sbp=True,
         )
         if order is not None:
             await self.check_order(order['order_id'], user_id, create=True)
@@ -352,7 +356,7 @@ class PaymentService:
             await self.max.send_message(user_id, 'Платёж не найден.')
             return
         if order['status'] == 'choosing_method':
-            await self._show_method_choice(order)
+            await self.choose_method(order_id, user_id, 'banka_sbp')
             return
         try:
             async with self._semaphore:
@@ -390,7 +394,9 @@ class PaymentService:
                                         'Нажимая «Оплатить», вы соглашаетесь с '
                                         f'[Пользовательским соглашением]({AGREEMENT_URL}) и '
                                         f'[Политикой конфиденциальности]({PRIVACY_URL}).',
-                                        payment_keyboard(order_id, order['confirmation_url'], via_banka=order['checkout_method'] in banka.ORDER_METHODS))
+                                        payment_keyboard(order_id, order['confirmation_url'], via_banka=order['checkout_method'] in banka.ORDER_METHODS,
+                                            sbp_rubles=order['amount_kopecks'] // 100
+                                            if order['checkout_method'] in ('banka_sbp', 'banka_sbp_webhook') else None))
             await self.record_payment_link_message(order, response)
         elif order['status'] == 'waiting_for_capture':
             await self.max.send_message(user_id, 'Платёж обрабатывается. Подтверждение придёт автоматически.', payment_keyboard(order_id))
@@ -597,10 +603,10 @@ class PaymentService:
 
 
     async def choose_method(self, order_id: str, user_id: int, method: str) -> None:
-        if method not in banka.METHODS:
+        if method != 'banka_sbp':
             await self.check_order(order_id, user_id)
             return
-        if not self.banka_key:
+        if not self.banka_key or not os.getenv('BANKA_WEBHOOK_SECRET'):
             await self.max.send_message(user_id, 'Оплата временно недоступна. Попробуйте позже.')
             return
         order = await self.db.select_checkout_method(
@@ -613,23 +619,6 @@ class PaymentService:
         # The first choice is frozen in the database before any provider request.
         # Retries and competing button taps always use that same payment and method.
         await self.check_order(order_id, user_id, create=True)
-
-
-    async def _show_method_choice(self, order: Any) -> None:
-        if int(time.time()) - order['created_at'] >= 23 * 3600:
-            await self.show_packages(order['user_id'])
-            return
-        await self._send_checkout_message(
-            order['user_id'],
-            f"**💳 {order['generations']} генераций — {order['amount_kopecks'] / 100:.2f} ₽**\n\n"
-            'Выберите удобный способ оплаты 👇',
-            keyboard([[{'type': 'callback', 'text': label,
-                        'payload': f"pay_method:{order['order_id']}:{method}"}]
-                      for method, label in (
-                          ('banka_sbp', '🇷🇺 СБП'),
-                          ('banka_card', '💳 Банковская карта'),
-                      )]),
-        )
 
 
     async def _notification_failed(self, kind, order, recipient, exc, attempted):
