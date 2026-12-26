@@ -62,7 +62,7 @@ def poll_delay(age: int) -> int:
     return 600
 
 
-async def payment(session, key, order, *, description, background=False):
+async def payment(session, key, order, *, description, background=False, return_url=None):
     """Create the order's payment or read its state; return (payment_id, status, url)."""
     global _last_poll
     if not key:
@@ -88,6 +88,10 @@ async def payment(session, key, order, *, description, background=False):
             'description': description, 'method': selected,
             'payer': {'user_id': str(int(order['user_id']))},
         }
+        if return_url and str(return_url).startswith('https://'):
+            # The payment page offers "return to the shop" with this link instead
+            # of the provider's own bot. It never confirms a payment.
+            options['json']['success_url'] = options['json']['fail_url'] = str(return_url)
         if checkout in SIGNED_METHODS:
             url = callback_url()
             if not url:
