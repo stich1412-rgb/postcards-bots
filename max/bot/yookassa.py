@@ -501,7 +501,16 @@ class PaymentService:
             await self.db.mark_receipt_alerted(order['order_id'])
 
     async def choose_method(self, order_id: str, user_id: int, method: str) -> None:
-        if method not in {'sberbank', 'sbp', 'other'}:
+        if method == 'sberbank':
+            # SberPay is no longer offered. A tap on a button of an older message
+            # shows the current choice; payments already created keep being checked.
+            order = await self.db.payment_order(order_id)
+            if order is not None and order['user_id'] == user_id:
+                await self.check_order(order_id, user_id)
+            else:
+                await self.max.send_message(user_id, 'Платёж не найден.')
+            return
+        if method not in {'sbp', 'other'}:
             # Provider-specific values are chosen here, never taken from a button.
             method = ''
         elif (method == 'sbp' and self.banka_new_orders and self.banka_key
@@ -527,7 +536,6 @@ class PaymentService:
             keyboard([[{'type': 'callback', 'text': label,
                         'payload': f"pay_method:{order['order_id']}:{method}"}]
                       for method, label in (
-                          ('sberbank', '🟢 SberPay'),
                           ('sbp', '🇷🇺 СБП (любой банк)'),
                           ('other', '🏦 Другие способы'),
                       )]),
