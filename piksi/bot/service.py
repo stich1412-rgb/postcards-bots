@@ -1936,6 +1936,9 @@ class BotService:
                     )
         elif self.payments is not None and payload.startswith('pay_check:'):
             await self.payments.check_order(payload.partition(':')[2], user_id)
+        elif self.payments is not None and payload.startswith('pay_method:'):
+            _, order_id, choice = (payload.split(':', 2) + ['', ''])[:3]
+            await self.payments.choose_method(order_id, user_id, choice)
         elif payload.startswith("category:"):
             await self._show_theme_category(user_id, payload.partition(":")[2])
         elif payload.startswith("theme:"):

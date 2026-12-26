@@ -28,6 +28,7 @@ from .health import HealthMonitor
 from .webhook_guard import WebhookAdmissionGuard, guarded_kind
 from .yandex_metrica import YandexMetricaClient
 from .yookassa import PaymentService, YooKassaClient
+from . import banka
 
 
 log = logging.getLogger(__name__)
@@ -343,6 +344,20 @@ async def _run_webhook(
             raise web.HTTPServiceUnavailable() from None
         return web.json_response({'ok': True})
 
+    async def banka_webhook(request: web.Request) -> web.Response:
+        if service.payments is None:
+            raise web.HTTPServiceUnavailable()
+        try:
+            event = banka.verify_event(
+                await request.read(), request.headers.get('X-Webhook-Signature', ''))
+            await service.payments.handle_banka_event(*event)
+        except (ValueError, TypeError):
+            raise web.HTTPBadRequest() from None
+        except Exception:
+            log.warning('BANKA webhook deferred; waiting for provider retry')
+            raise web.HTTPServiceUnavailable() from None
+        return web.json_response({'ok': True})
+
     app = web.Application(client_max_size=2 * 1024 * 1024)
     gateway=SupportGateway(service)
     await gateway.initialize()
@@ -353,6 +368,7 @@ async def _run_webhook(
     app.router.add_get("/media/{name}", service.images.media.serve)
     app.router.add_post(settings.webhook_path, webhook_handler)
     app.router.add_post('/yookassa/webhook', payment_webhook)
+    app.router.add_post('/banka/webhook', banka_webhook)
     service.vk_ads.add_routes(app)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
