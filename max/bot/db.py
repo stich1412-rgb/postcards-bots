@@ -455,6 +455,11 @@ CREATE TABLE IF NOT EXISTS payments (
     checkout_method TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status, last_checked_at);
+CREATE TABLE IF NOT EXISTS banka_webhook_events (
+    event_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    received_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_payments_user_credited ON payments(user_id, credited_at);
 CREATE TABLE IF NOT EXISTS first_purchase_orders (
     user_id INTEGER PRIMARY KEY REFERENCES users(user_id),
@@ -3463,7 +3468,7 @@ class Database(
         return await self.payment_order(order_id)
 
     async def select_checkout_method(self, order_id: str, user_id: int, method: str):
-        if method not in {'sberbank', 'sbp', 'other'}:
+        if method not in {'sberbank', 'sbp', 'other', 'banka_sbp', 'banka_sbp_webhook'}:
             return None
         async with self._lock:
             db = self._db()
@@ -3479,6 +3484,64 @@ class Database(
                 )).fetchone()
                 await db.commit()
                 return row if row is not None and row['status'] != 'choosing_method' else None
+            except BaseException:
+                await db.rollback()
+                raise
+
+    async def fallback_checkout_method(self, order_id: str) -> bool:
+        """Move an order whose BANKA payment could not be created to YooKassa SBP.
+
+        Only before any provider payment is bound to the order: a BANKA payment that
+        may exist after an unanswered request was never shown to the buyer.
+        """
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute('BEGIN IMMEDIATE')
+                result = await db.execute(
+                    """UPDATE payments SET checkout_method='sbp',updated_at=?,last_checked_at=0,
+                           next_check_at=0,reconcile_failures=0,last_check_error='banka_fallback'
+                       WHERE order_id=? AND status='creating' AND payment_id IS NULL
+                         AND credited_at IS NULL
+                         AND checkout_method IN ('banka_sbp','banka_sbp_webhook')""",
+                    (int(time.time()), order_id),
+                )
+                await db.commit()
+                return result.rowcount == 1
+            except BaseException:
+                await db.rollback()
+                raise
+
+    async def defer_payment_check(self, order_id: str, delay: int) -> None:
+        """Space out background polls of a pending payment; a webhook resets it."""
+        async with self._lock:
+            await self._db().execute(
+                "UPDATE payments SET next_check_at=? WHERE order_id=? AND status='pending'",
+                (int(time.time()) + int(delay), order_id),
+            )
+            await self._db().commit()
+
+    async def schedule_banka_check(self, event_id: str, order) -> bool:
+        """Persist a webhook once and make its order due for an authenticated check."""
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute('BEGIN IMMEDIATE')
+                result = await db.execute(
+                    "INSERT INTO banka_webhook_events(event_id,order_id,received_at) "
+                    "VALUES (?,?,?) ON CONFLICT(event_id) DO NOTHING",
+                    (event_id, order['order_id'], int(time.time())),
+                )
+                fresh = result.rowcount == 1
+                if fresh:
+                    await db.execute(
+                        "UPDATE payments SET last_checked_at=0,next_check_at=0 "
+                        "WHERE order_id=? AND payment_id=? AND status='pending' "
+                        "AND credited_at IS NULL",
+                        (order['order_id'], order['payment_id']),
+                    )
+                await db.commit()
+                return fresh
             except BaseException:
                 await db.rollback()
                 raise

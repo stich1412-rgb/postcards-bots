@@ -38,6 +38,7 @@ from .service import BotService
 from .webhook_guard import WebhookAdmissionGuard, guarded_kind
 from .webhook_runtime import InboxWakeup, WebhookTimings
 from . import update_stats
+from . import banka
 from .webhook_backlog import webhook_backlog_context, should_check_supersession, navigation_reply_stats
 from .photo_input import photo_input_stats
 from .yandex_metrica import YandexMetricaClient
@@ -389,12 +390,27 @@ async def _run_webhook(
             raise web.HTTPServiceUnavailable() from None
         return web.json_response({'ok': True})
 
+    async def banka_webhook(request: web.Request) -> web.Response:
+        if service.payments is None:
+            raise web.HTTPServiceUnavailable()
+        try:
+            event = banka.verify_event(
+                await request.read(), request.headers.get('X-Webhook-Signature', ''))
+            await service.payments.handle_banka_event(*event)
+        except (ValueError, TypeError):
+            raise web.HTTPBadRequest() from None
+        except Exception:
+            log.warning('BANKA webhook deferred; waiting for provider retry')
+            raise web.HTTPServiceUnavailable() from None
+        return web.json_response({'ok': True})
+
     app = web.Application(client_max_size=2 * 1024 * 1024)
     app.router.add_get("/health", health)
     if image_store is not None:
         app.router.add_get(TemporaryImageStore.PATH + "{token}", image_store.handle)
     app.router.add_post(settings.webhook_path, webhook_handler)
     app.router.add_post('/yookassa/webhook', payment_webhook)
+    app.router.add_post('/banka/webhook', banka_webhook)
     service.vk_ads.add_routes(app)
     # Input capability URLs must not be persisted by aiohttp access logging.
     runner = web.AppRunner(app, access_log=None)
