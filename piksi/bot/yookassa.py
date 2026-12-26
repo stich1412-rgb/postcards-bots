@@ -390,7 +390,7 @@ class PaymentService:
             payment_id, status, url = await banka.payment(
                 self.client.session, self.banka_key, order,
                 description=f"Пикси | AI фотосессии — {order['generations']} генераций",
-                background=background,
+                background=background, return_url=self.client.return_url,
             )
         except (banka.BankaUnavailable, aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             if not creating:
