@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from . import banka
 from .db import Database
 from .keyboards import keyboard, main_menu_for_user
 from .max_client import MaxAPIError, MaxClient
@@ -82,8 +83,10 @@ def masked_email(email: str) -> str:
     return f'{visible}***@{domain}'
 
 
-def payment_keyboard(order_id: str, url: str | None = None) -> list[dict]:
+def payment_keyboard(order_id: str, url: str | None = None, *, via_banka: bool = False) -> list[dict]:
     rows = []
+    if via_banka:
+        url = banka.checkout_url(url)
     if url:
         rows.append([{'type': 'link', 'text': '💳 Оплатить', 'url': url}])
     rows.append([{'type': 'callback', 'text': '✅ Проверить оплату', 'payload': f'pay_check:{order_id}'}])
@@ -177,6 +180,12 @@ class PaymentService:
         self._notification_lock = asyncio.Lock()
         self._metrica_lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(3)
+        # Repeat buyers may pay by SBP through BANKA; everything else stays with YooKassa.
+        # The key stays loaded when BANKA is switched off so that payments already
+        # created there are still checked and credited.
+        self.banka_key = os.getenv('BANKA_API_KEY', '').strip()
+        self.banka_new_orders = banka.enabled()
+        self._payment_wakeup = asyncio.Event()
         self._pricing_image_token: str | None = None
         self._pricing_image_lock = asyncio.Lock()
         self._gift_image_token: str | None = None
@@ -317,16 +326,115 @@ class PaymentService:
         self, user_id: int, package: Any, email: str, *, saved: bool,
         fallback: bool = False,
     ) -> None:
+        # Only repeat buyers are offered SBP through BANKA; a first purchase goes
+        # straight to YooKassa as before.
+        choose = bool(self.banka_new_orders and self.banka_key
+                      and await self.db.has_successful_payment(user_id))
         order = await self.db.create_payment_order(
             user_id, email, package.rubles * 100, package.generations,
-            expires_at=package.expires_at,
+            expires_at=package.expires_at, choose_method=choose,
         )
-        if order is not None:
+        if order is not None and choose:
+            label = f"{order['generations']} генераций — {order['amount_kopecks'] / 100:.2f} ₽"
+            order_id = order['order_id']
+            await self.max.send_message(user_id, f'**💳 {label}**\n\nВыберите способ оплаты:', keyboard([
+                [{'type': 'callback', 'text': '🇷🇺 СБП (любой банк)', 'payload': f'pay_method:{order_id}:sbp'}],
+                [{'type': 'callback', 'text': '💳 Карта и другие способы', 'payload': f'pay_method:{order_id}:other'}],
+                [{'type': 'callback', 'text': '↩️ К пакетам', 'payload': 'buy_generations'}],
+            ]))
+        elif order is not None:
             await self.check_order(order['order_id'], user_id, create=True)
         elif not package.available():
             await self.show_packages(user_id)
 
-    async def _fetch_and_apply(self, order: Any) -> Any:
+    async def choose_method(self, order_id: str, user_id: int, choice: str) -> None:
+        # Provider-specific values are chosen here, never taken from a button.
+        if choice == 'sbp' and self.banka_new_orders and self.banka_key:
+            method = 'banka_sbp_webhook' if banka.callback_url() else 'banka_sbp'
+        elif choice in {'sbp', 'other'}:
+            method = 'yookassa'
+        else:
+            method = ''
+        order = await self.db.select_checkout_method(order_id, user_id, method)
+        if order is None:
+            current = await self.db.payment_order(order_id)
+            if (current is not None and current['user_id'] == user_id
+                    and current['status'] != 'choosing_method'):
+                # A second tap: show the payment that already exists for this order.
+                await self.check_order(order_id, user_id)
+                return
+            await self.max.send_message(
+                user_id, 'Выбор оплаты устарел или недоступен. Выберите пакет заново.',
+                keyboard([[{'type': 'callback', 'text': '🛒 Пополнить', 'payload': 'buy_generations'}]]))
+            return
+        await self.check_order(order_id, user_id, create=True)
+
+    async def _check_banka(self, order: Any, *, background: bool = False) -> Any:
+        """Create or re-read the order's BANKA payment and apply its verified state."""
+        if order['status'] not in {'creating', 'pending'}:
+            return order
+        order_id = order['order_id']
+        await self.db.touch_payment_check(order_id)
+        creating = not order['payment_id']
+        try:
+            if creating and not (self.banka_new_orders and self.banka_key):
+                raise banka.BankaUnavailable('BANKA is switched off')
+            if creating and time.time() - order['created_at'] >= 23 * 3600:
+                raise banka.BankaUnavailable('Creation window expired')
+            payment_id, status, url = await banka.payment(
+                self.client.session, self.banka_key, order,
+                description=f"Пикси | AI фотосессии — {order['generations']} генераций",
+                background=background,
+            )
+        except (banka.BankaUnavailable, aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            if not creating:
+                raise
+            # Nothing was shown to the buyer yet. Hand the order to YooKassa; a BANKA
+            # payment that may exist after an unanswered request stays unused.
+            if not await self.db.fallback_checkout_method(order_id):
+                raise
+            log.warning('BANKA payment not created, using YooKassa: order=%s reason=%s',
+                        order_id, type(exc).__name__ if not isinstance(exc, banka.BankaUnavailable) else exc)
+            return await self.db.payment_order(order_id)
+        await self.db.apply_verified_payment(
+            order_id, payment_id, status, url, None, admin_ids=self.admin_ids,
+            metrica_enabled=self.metrica is not None, vk_enabled=not self.client.test,
+        )
+        if status == 'pending':
+            await self.db.defer_payment_check(
+                order_id, banka.poll_delay(int(time.time()) - int(order['created_at'])))
+        elif status == 'review':
+            await self._alert_admin(f'⚠️ BANKA. Неполная оплата заказа {order_id}, генерации не начислены.')
+        return await self.db.payment_order(order_id)
+
+    async def handle_banka_event(self, event_id: str, payment_id: str, order_id: Any, status: str) -> None:
+        """A webhook never credits anything: it only wakes the authenticated check."""
+        order = await self.db.payment_order_by_provider_id(payment_id)
+        if order is None:
+            local = (await self.db.payment_order(order_id)
+                     if isinstance(order_id, str) and len(order_id) == 36 else None)
+            if (local is not None and local['checkout_method'] in banka.ORDER_METHODS
+                    and local['status'] == 'creating'):
+                # The event beat our own create response; the provider will retry.
+                raise banka.BankaUnavailable('Waiting for payment ID')
+            if status == 'paid':
+                log.error('BANKA paid event for an unknown payment: order=%s', order_id)
+                await self._alert_admin(
+                    f'⚠️ BANKA сообщила об оплате, которой нет в боте. Заказ: {order_id}. Сверьте в кабинете BANKA.')
+            return
+        if order['checkout_method'] not in banka.ORDER_METHODS or order['order_id'] != order_id:
+            raise ValueError('Payment order mismatch')
+        if await self.db.schedule_banka_check(event_id, order):
+            self._payment_wakeup.set()
+
+    async def _fetch_and_apply(self, order: Any, *, background: bool = False) -> Any:
+        if order['status'] == 'choosing_method':
+            return order
+        if order['checkout_method'] in banka.ORDER_METHODS:
+            order = await self._check_banka(order, background=background)
+            if order['checkout_method'] in banka.ORDER_METHODS:
+                return order
+            # BANKA could not create the payment: the order now belongs to YooKassa.
         await self.db.touch_payment_check(order['order_id'])
         if order['payment_id']:
             payment = await self.client.get_payment(order['payment_id'])
@@ -343,6 +451,8 @@ class PaymentService:
         return await self.db.payment_order(order['order_id'])
 
     async def _apply(self, order: Any, payment: dict[str, Any]) -> None:
+        if order['checkout_method'] in banka.ORDER_METHODS:
+            raise ValueError('Incorrect payment provider')
         payment_id = str(payment.get('id', ''))
         uuid.UUID(payment_id)
         metadata = payment.get('metadata') or {}
@@ -399,13 +509,14 @@ class PaymentService:
                                         'Если вы уже оплатили, не платите повторно — проверка продолжится автоматически.',
                                         payment_keyboard(order_id))
             return
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            await self.max.send_message(user_id, 'ЮKassa временно недоступна. Не оплачивайте повторно: '
+        except (aiohttp.ClientError, asyncio.TimeoutError, banka.BankaUnavailable):
+            await self.max.send_message(user_id, 'Платёжный сервис временно недоступен. Не оплачивайте повторно: '
                                         'проверка продолжится автоматически.', payment_keyboard(order_id))
             return
         except ValueError:
             log.error('Payment verification mismatch; order=%s', order_id)
-            await self._alert_admin(f'⚠️ Ошибка сверки платежа. Проверьте заказ {order_id} в ЮKassa.')
+            provider = 'BANKA' if order['checkout_method'] in banka.ORDER_METHODS else 'ЮKassa'
+            await self._alert_admin(f'⚠️ Ошибка сверки платежа. Проверьте заказ {order_id} в {provider}.')
             await self.max.send_message(user_id, 'Не удалось подтвердить данные платежа. '
                                         'Не оплачивайте повторно, обратитесь к менеджеру.', payment_keyboard(order_id))
             return
@@ -419,7 +530,8 @@ class PaymentService:
                                         f'Нажимая «Оплатить», вы соглашаетесь с '
                                         f'[Пользовательским соглашением]({AGREEMENT_URL}) и '
                                         f'[Политикой конфиденциальности]({PRIVACY_URL}).',
-                                        payment_keyboard(order_id, order['confirmation_url']))
+                                        payment_keyboard(order_id, order['confirmation_url'],
+                                                         via_banka=order['checkout_method'] in banka.ORDER_METHODS))
         elif order['status'] == 'waiting_for_capture':
             await self.max.send_message(user_id, 'Платёж обрабатывается. Подтверждение придёт автоматически.', payment_keyboard(order_id))
         elif order['status'] in {'canceled', 'failed'}:
@@ -547,7 +659,7 @@ class PaymentService:
     async def _reconcile_one(self, order: Any) -> None:
         async with self._semaphore:
             try:
-                await self._fetch_and_apply(order)
+                await self._fetch_and_apply(order, background=True)
             except YooKassaError as exc:
                 if order['status'] == 'creating' and 400 <= exc.status < 500 and exc.status != 429:
                     await self.db.mark_payment_creation_failed(order['order_id'])
@@ -557,10 +669,16 @@ class PaymentService:
 
     async def _reconcile_loop(self) -> None:
         while True:
+            self._payment_wakeup.clear()
             try:
+                await self.db.expire_unchosen_payments()
                 await asyncio.gather(*(self._reconcile_one(order) for order in await self.db.payments_to_reconcile()))
                 await self._notify_orders()
                 await self._send_metrica_payments()
             except Exception:
                 log.exception('YooKassa reconciliation loop failed')
-            await asyncio.sleep(30)
+            try:
+                # A verified BANKA webhook makes its order due at once.
+                await asyncio.wait_for(self._payment_wakeup.wait(), timeout=30)
+            except asyncio.TimeoutError:
+                pass

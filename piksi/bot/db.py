@@ -307,9 +307,15 @@ CREATE TABLE IF NOT EXISTS payments (
     notified_at INTEGER,
     notification_status TEXT,
     receipt_alerted_at INTEGER,
-    partner_rate_percent INTEGER CHECK(partner_rate_percent BETWEEN 0 AND 100)
+    partner_rate_percent INTEGER CHECK(partner_rate_percent BETWEEN 0 AND 100),
+    checkout_method TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status, last_checked_at);
+CREATE TABLE IF NOT EXISTS banka_webhook_events (
+    event_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    received_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_payments_user_credited ON payments(user_id, credited_at);
 CREATE TABLE IF NOT EXISTS first_purchase_orders (
     user_id INTEGER PRIMARY KEY REFERENCES users(user_id),
@@ -562,6 +568,8 @@ class Database(
                     'ALTER TABLE payments ADD COLUMN partner_rate_percent INTEGER '
                     'CHECK(partner_rate_percent BETWEEN 0 AND 100)'
                 )
+            if 'checkout_method' not in payment_columns:
+                await self.conn.execute('ALTER TABLE payments ADD COLUMN checkout_method TEXT')
             channel_post_columns = {
                 str(row['name']) for row in await (
                     await self.conn.execute('PRAGMA table_info(channel_posts)')
@@ -2916,7 +2924,7 @@ class Database(
 
     async def create_payment_order(
         self, user_id: int, email: str, amount_kopecks: int, generations: int,
-        *, expires_at: int | None = None,
+        *, expires_at: int | None = None, choose_method: bool = False,
     ) -> aiosqlite.Row | None:
         async with self._lock:
             db = self._db()
@@ -2934,9 +2942,11 @@ class Database(
                 now = int(time.time())
                 await db.execute(
                     """INSERT INTO payments(order_id,user_id,generations,amount_kopecks,email,
-                       accepted_at,created_at,updated_at,partner_rate_percent) VALUES (?,?,?,?,?,?,?,?,?)""",
+                       accepted_at,created_at,updated_at,partner_rate_percent,status)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (order_id,user_id,generations,amount_kopecks,email,session['accepted_at'],now,now,
-                     partner_commission_rate(generations)),
+                     partner_commission_rate(generations),
+                     'choosing_method' if choose_method else 'creating'),
                 )
                 await vk_ads.snapshot_order(db, order_id, user_id, now)
                 await db.execute("DELETE FROM purchase_sessions WHERE user_id=?", (user_id,))
@@ -2945,6 +2955,98 @@ class Database(
                 await db.rollback()
                 raise
         return await self.payment_order(order_id)
+
+    async def select_checkout_method(self, order_id: str, user_id: int, method: str):
+        """Freeze the provider of an order that waits for the buyer's choice (once)."""
+        if method not in {'yookassa', 'banka_sbp', 'banka_sbp_webhook'}:
+            return None
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute('BEGIN IMMEDIATE')
+                result = await db.execute(
+                    """UPDATE payments SET checkout_method=?,status='creating',updated_at=?,
+                           last_checked_at=0
+                       WHERE order_id=? AND user_id=? AND status='choosing_method'
+                         AND payment_id IS NULL AND created_at>?""",
+                    (method, int(time.time()), order_id, user_id, int(time.time()) - 3600),
+                )
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+        return await self.payment_order(order_id) if result.rowcount == 1 else None
+
+    async def expire_unchosen_payments(self) -> None:
+        """Close orders whose buyer never picked a payment method; drop their email."""
+        async with self._lock:
+            await self._db().execute(
+                "UPDATE payments SET status='canceled',email=NULL,updated_at=? "
+                "WHERE status='choosing_method' AND created_at<=?",
+                (int(time.time()), int(time.time()) - 3600),
+            )
+            await self._db().commit()
+
+    async def fallback_checkout_method(self, order_id: str) -> bool:
+        """Move an order whose BANKA payment could not be created to YooKassa.
+
+        Only before any provider payment is bound to the order: a BANKA payment that
+        may exist after an unanswered request was never shown to the buyer.
+        """
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute('BEGIN IMMEDIATE')
+                result = await db.execute(
+                    """UPDATE payments SET checkout_method='yookassa',updated_at=?,last_checked_at=0
+                       WHERE order_id=? AND status='creating' AND payment_id IS NULL
+                         AND credited_at IS NULL
+                         AND checkout_method IN ('banka_sbp','banka_sbp_webhook')""",
+                    (int(time.time()), order_id),
+                )
+                await db.commit()
+                return result.rowcount == 1
+            except BaseException:
+                await db.rollback()
+                raise
+
+    async def defer_payment_check(self, order_id: str, delay: int) -> None:
+        """Space out background polls of a pending payment; a webhook resets it.
+
+        The reconcile query takes rows whose last check is older than 30 seconds,
+        so a last check placed in the future postpones the next poll.
+        """
+        async with self._lock:
+            await self._db().execute(
+                "UPDATE payments SET last_checked_at=? WHERE order_id=? AND status='pending'",
+                (int(time.time()) + max(int(delay) - 30, 0), order_id),
+            )
+            await self._db().commit()
+
+    async def schedule_banka_check(self, event_id: str, order) -> bool:
+        """Persist a webhook once and make its order due for an authenticated check."""
+        async with self._lock:
+            db = self._db()
+            try:
+                await db.execute('BEGIN IMMEDIATE')
+                result = await db.execute(
+                    "INSERT INTO banka_webhook_events(event_id,order_id,received_at) "
+                    "VALUES (?,?,?) ON CONFLICT(event_id) DO NOTHING",
+                    (event_id, order['order_id'], int(time.time())),
+                )
+                fresh = result.rowcount == 1
+                if fresh:
+                    await db.execute(
+                        "UPDATE payments SET last_checked_at=0 "
+                        "WHERE order_id=? AND payment_id=? AND status='pending' "
+                        "AND credited_at IS NULL",
+                        (order['order_id'], order['payment_id']),
+                    )
+                await db.commit()
+                return fresh
+            except BaseException:
+                await db.rollback()
+                raise
 
     async def payment_order(self, order_id: str) -> aiosqlite.Row | None:
         return await (await self._db().execute(
@@ -3246,6 +3348,9 @@ class PostgresDatabase(Database):
             await self.conn.execute(
                 'ALTER TABLE payments ADD COLUMN IF NOT EXISTS partner_rate_percent BIGINT '
                 'CHECK(partner_rate_percent BETWEEN 0 AND 100)'
+            )
+            await self.conn.execute(
+                'ALTER TABLE payments ADD COLUMN IF NOT EXISTS checkout_method TEXT'
             )
             await self.conn.execute(
                 'ALTER TABLE channel_posts ADD COLUMN IF NOT EXISTS channel_url TEXT'
