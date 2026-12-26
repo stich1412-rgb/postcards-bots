@@ -2958,7 +2958,7 @@ class Database(
 
     async def select_checkout_method(self, order_id: str, user_id: int, method: str):
         """Freeze the provider of an order that waits for the buyer's choice (once)."""
-        if method not in {'yookassa', 'banka_sbp', 'banka_sbp_webhook'}:
+        if method not in {'yookassa', 'sbp', 'banka_sbp', 'banka_sbp_webhook'}:
             return None
         async with self._lock:
             db = self._db()
@@ -2988,7 +2988,7 @@ class Database(
             await self._db().commit()
 
     async def fallback_checkout_method(self, order_id: str) -> bool:
-        """Move an order whose BANKA payment could not be created to YooKassa.
+        """Move an order whose BANKA payment could not be created to YooKassa SBP.
 
         Only before any provider payment is bound to the order: a BANKA payment that
         may exist after an unanswered request was never shown to the buyer.
@@ -2998,7 +2998,7 @@ class Database(
             try:
                 await db.execute('BEGIN IMMEDIATE')
                 result = await db.execute(
-                    """UPDATE payments SET checkout_method='yookassa',updated_at=?,last_checked_at=0
+                    """UPDATE payments SET checkout_method='sbp',updated_at=?,last_checked_at=0
                        WHERE order_id=? AND status='creating' AND payment_id IS NULL
                          AND credited_at IS NULL
                          AND checkout_method IN ('banka_sbp','banka_sbp_webhook')""",

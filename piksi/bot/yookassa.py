@@ -165,6 +165,9 @@ class YooKassaClient:
                 'internet': True,
             },
         }
+        if order['checkout_method'] == 'sbp':
+            # The buyer chose SBP: open the YooKassa page on that method.
+            body['payment_method_data'] = {'type': 'sbp'}
         return await self._request('POST', '/payments', body=body, idempotence_key=order['order_id'])
 
 
@@ -326,10 +329,8 @@ class PaymentService:
         self, user_id: int, package: Any, email: str, *, saved: bool,
         fallback: bool = False,
     ) -> None:
-        # Only repeat buyers are offered SBP through BANKA; a first purchase goes
-        # straight to YooKassa as before.
-        choose = bool(self.banka_new_orders and self.banka_key
-                      and await self.db.has_successful_payment(user_id))
+        # Every buyer picks the method first, as in the MAX postcard bot.
+        choose = True
         order = await self.db.create_payment_order(
             user_id, email, package.rubles * 100, package.generations,
             expires_at=package.expires_at, choose_method=choose,
@@ -339,7 +340,7 @@ class PaymentService:
             order_id = order['order_id']
             await self.max.send_message(user_id, f'**💳 {label}**\n\nВыберите способ оплаты:', keyboard([
                 [{'type': 'callback', 'text': '🇷🇺 СБП (любой банк)', 'payload': f'pay_method:{order_id}:sbp'}],
-                [{'type': 'callback', 'text': '💳 Карта и другие способы', 'payload': f'pay_method:{order_id}:other'}],
+                [{'type': 'callback', 'text': '🏦 Другие способы', 'payload': f'pay_method:{order_id}:other'}],
                 [{'type': 'callback', 'text': '↩️ К пакетам', 'payload': 'buy_generations'}],
             ]))
         elif order is not None:
@@ -349,9 +350,14 @@ class PaymentService:
 
     async def choose_method(self, order_id: str, user_id: int, choice: str) -> None:
         # Provider-specific values are chosen here, never taken from a button.
-        if choice == 'sbp' and self.banka_new_orders and self.banka_key:
-            method = 'banka_sbp_webhook' if banka.callback_url() else 'banka_sbp'
-        elif choice in {'sbp', 'other'}:
+        if choice == 'sbp':
+            # Repeat buyers pay by SBP through BANKA, a first purchase through YooKassa.
+            if (self.banka_new_orders and self.banka_key
+                    and await self.db.has_successful_payment(user_id)):
+                method = 'banka_sbp_webhook' if banka.callback_url() else 'banka_sbp'
+            else:
+                method = 'sbp'
+        elif choice == 'other':
             method = 'yookassa'
         else:
             method = ''
@@ -389,7 +395,7 @@ class PaymentService:
         except (banka.BankaUnavailable, aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             if not creating:
                 raise
-            # Nothing was shown to the buyer yet. Hand the order to YooKassa; a BANKA
+            # Nothing was shown to the buyer yet. Hand the order to YooKassa SBP; a BANKA
             # payment that may exist after an unanswered request stays unused.
             if not await self.db.fallback_checkout_method(order_id):
                 raise
