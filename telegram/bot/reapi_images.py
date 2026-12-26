@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp import web
 
-from .timeweb_images import ImageProviderUncertain, PrimaryUnavailable
+from .timeweb_images import ImageProviderUncertain, PrimaryUnavailable, TimewebServerError
 from .openai_images import OpenAIImageError, apply_photo_proportion_requirements
 from .reapi_rate_limit import ReAPIRequestLimiter
 from .media_download import event as media_download_event, download_slot, media_session
@@ -420,6 +420,12 @@ class ReAPIImagesClient:
                     images, prepared, size, self._normalize_output, before_submit=begin_timeweb,
                     job_id=ctx.job_id, category=category,
                 )
+            except TimewebServerError as exc:
+                # Keep the submitting journal intact until the existing durable
+                # refund path closes it. Never retry this job on another provider.
+                if ctx.kind == "image":
+                    raise
+                raise ImageSubmissionUncertain(str(exc)) from None
             except ImageProviderUncertain as exc:
                 raise ImageSubmissionUncertain(str(exc)) from None
             except OpenAIImageError as exc:
